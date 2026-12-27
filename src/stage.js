@@ -145,7 +145,22 @@ export function stage(canvas, onStrike, positionNote) {
     portrait = ratio < 0.94;
     const narrow = Math.min(1, ratio / 1.49);
 
-    const scale = portrait ? Math.min(0.6, ratio * 1.27) : Math.min(1.04, narrow);
+    const deck = document.querySelector('#concert');
+    const isConcert = !deck.hidden;
+    const areaTop =
+      portrait && h <= 650
+        ? 72
+        : (portrait || w <= 720) && h > 540
+          ? 110
+          : Math.min(102, Math.max(38, h * 0.108));
+    const bottom = h - deck.offsetHeight - 12;
+    const world = (pixels) => 3.1 + (0.5 - pixels / h) * 8.2;
+    const lane = (bottom - areaTop) / (portrait ? 2 : 1);
+    const scale = Math.min(
+      portrait ? Math.min(0.6, ratio * 1.27) : narrow,
+      isConcert ? Math.max(0.15, (lane * 8.2) / h / (portrait ? 4.48 : 4.66)) : 1.04,
+    );
+    const beamHeight = (i) => world(areaTop + lane * (i + 0.5)) + (portrait ? 1.41 : 1.53) * scale;
     camera.aspect = ratio;
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(2, devicePixelRatio, Math.sqrt(2350000 / (w * h))));
@@ -157,10 +172,10 @@ export function stage(canvas, onStrike, positionNote) {
     sky.position.x = (Math.min(4.55, ratio * 3.02) - 4.55) * 8;
     frame.visible = !portrait;
     frame.scale.setScalar(scale);
-    frame.position.y = 3.17 + scale * 1.87;
+    frame.position.y = isConcert ? beamHeight(0) : 3.17 + scale * 1.87;
     small.forEach((beam, i) => {
       beam.visible = portrait;
-      beam.position.y = i ? 3.05 : 5.66;
+      beam.position.y = isConcert ? beamHeight(i) : i ? 3.05 : 5.66;
       beam.scale.setScalar(scale);
     });
     bells.forEach(({ object }, i) => {
@@ -237,6 +252,7 @@ export function stage(canvas, onStrike, positionNote) {
   animate(performance.now());
   return {
     chapter: dusk.chapter,
+    reframe: resize,
     hit(note) {
       const b = bells.find((b) => b.pair.includes(note));
       b.hit = performance.now() / 1000;

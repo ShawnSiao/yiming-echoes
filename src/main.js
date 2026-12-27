@@ -1,9 +1,20 @@
 import { Sound, levels } from './audio.js';
-import { Round, encode, decode, interval } from './score.js';
+import { makeConcert } from './concert.js';
+import { bellLabels } from './sheet.js';
+import { Round, decode } from './score.js';
 import { stage } from './stage.js';
 import { still } from './still.js';
 
 const path = {
+  library: 'M3 4h4v16H3zM10 4h3v16h-3zM16 5l3-1 3 15-3 1Z',
+  score: 'M3 5q4-2 9 1 5-3 9-1v15q-4-2-9 0-5-2-9 0ZM12 6v14M6 10h3m6 0h3M6 14h3m6 0h3',
+  pen: 'm4 16-1 5 5-1L21 7l-4-4zM14 6l4 4',
+  prev: 'M20 12H4m7 7-7-7 7-7',
+  pause: 'M8 5v14M16 5v14',
+  loop: 'M17 2l4 4-4 4M3 11V9q0-3 3-3h15M7 22l-4-4 4-4M21 13v2q0 3-3 3H3',
+  pulse: 'M2 12h4l4-9 4 18 4-9h4',
+  dots: 'M5 12h.4M12 12h.4M19 12h.4',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4',
   sound: 'M11 4 5.5 9H2v6h3.5l5.5 5z M15 8a6 6 0 0 1 0 8 M18 5a10 10 0 0 1 0 14',
   silent: 'M11 4 5.5 9H2v6h3.5l5.5 5z M16 9l6 6m0-6-6 6',
   help: 'M9 9a3 3 0 1 1 4.5 2.6q-1.5.9-1.5 2.5M12 17.5h.01M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0',
@@ -61,15 +72,11 @@ let challenge = decode(location.hash.slice(1));
 let state = 'home',
   level = 0,
   round,
-  mode = '',
   step = -1,
   message = '',
   timeout,
   performanceScene,
   helpTimer;
-let record = [],
-  recordAt = 0,
-  recording = false;
 let inPanel = false,
   continueSong;
 const pads = Array.from({ length: 8 }, (_, i) => {
@@ -85,6 +92,20 @@ const pads = Array.from({ length: 8 }, (_, i) => {
   });
   $('#notes').append(key);
   return key;
+});
+const concert = makeConcert({
+  tr,
+  lang: () => lang,
+  scene: () => performanceScene,
+  sound,
+  pads,
+  flash: glow,
+  clearLights,
+  panel,
+  closePanel,
+  saved,
+  save,
+  icon,
 });
 function position(i, x, y) {
   pads[i].style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0)';
@@ -131,6 +152,8 @@ function updateHeader() {
     ) +
     control('help', tr('How to play', '玩法'), 'help');
   $('#notes').ariaLabel = tr('Bells', '编钟');
+  if (state === 'studio') return;
+  bellLabels(pads, [60, 62, 64, 65, 67, 69, 71, 72], 'C', state === 'home');
   pads.forEach((p, i) => (p.ariaLabel = tr('Note ', '音符 ') + (i + 1) + ' · ' + pitch[i]));
 }
 function steps() {
@@ -160,8 +183,9 @@ function progress() {
 }
 function render() {
   game.dataset.state = state;
-  performanceScene?.chapter(['home', 'free'].includes(state) ? 0 : level, state === 'won' ? 1 : 0);
   updateHeader();
+  if (state === 'studio') return;
+  performanceScene?.chapter(state === 'home' ? 0 : level, state === 'won' ? 1 : 0);
   const previous = actions.querySelector(':focus')?.dataset.do;
   if (state === 'home') {
     heading.innerHTML =
@@ -171,49 +195,25 @@ function render() {
       tr('一 鸣 千 年', 'Echoes of Bronze') +
       '</small>';
     const resume = best.findIndex((n) => !n);
-    status.textContent = challenge
+    status.innerHTML = challenge
       ? tr('A friend sent you a melody. Can you echo it?', '好友送来一段旋律，能敲回来吗？')
-      : tr('Listen, then strike the bells in the same order.', '听一段旋律，再按顺序敲响编钟。');
+      : '<div class="scale">' +
+        ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si', 'Do']
+          .map(
+            (s, i) =>
+              '<button data-scale="' + i + '" aria-label="' + s + ' ' + pitch[i] + '">' + s + '</button>',
+          )
+          .join('') +
+        '</div>';
     const go = challenge
       ? tr('Play challenge', '好友挑战')
       : resume > 0
         ? tr('Continue', '继续挑战')
-        : tr('Play', '开始挑战');
+        : tr('Echo game', '听音挑战');
+    const full = button('concert', tr('Play scores', '整曲演奏'), 'score', 'action primary');
+    const memory = button('play', go, 'play', challenge ? 'action primary' : 'action');
     actions.innerHTML =
-      button('play', go, 'play', 'action primary') + button('free', tr('Free play', '自由演奏'), 'free');
-  } else if (state === 'free') {
-    heading.innerHTML =
-      '<div class="title">' +
-      tr('Free Play', '自由演奏') +
-      '</div><small>' +
-      tr('Four bells · Eight notes', '四钟八音') +
-      '</small>';
-    status.textContent = recording
-      ? tr('Recording', '正在录制') + ' · ' + record.length + ' / 16'
-      : mode === 'playing'
-        ? tr('Playing your melody', '正在回放')
-        : message === 'copied'
-          ? tr('Challenge link copied', '已复制挑战链接')
-          : record.length >= 3
-            ? tr('Your melody is ready to share.', '可以把这段旋律发给朋友挑战了。')
-            : record.length
-              ? tr('Record 3–16 notes to challenge a friend.', '录下 3 至 16 个音即可分享挑战。')
-              : tr('Strike a bell at its center or edge.', '敲击钟面或钟侧，听听两种音色。');
-    actions.innerHTML =
-      mode === 'playing'
-        ? button('stop', tr('Stop', '停止'), 'stop')
-        : recording
-          ? button('stop', tr('Stop', '停止'), 'stop', 'action rec')
-          : button(
-              'record',
-              record.length ? tr('Retake', '重录') : tr('Record', '录制'),
-              'record',
-              'action compact',
-            ) +
-            (record.length ? button('preview', tr('Listen', '回放'), 'play', 'action compact') : '') +
-            (record.length >= 3
-              ? button('share', tr('Copy link', '复制链接'), 'share', 'action compact primary')
-              : '');
+      (challenge ? memory : full + memory) + button('free', tr('Free play', '自由演奏'), 'free');
   } else {
     const final = level === levels.length - 1,
       custom = level < 0,
@@ -269,10 +269,9 @@ function cancel() {
   clearTimeout(helpTimer);
   sound.hush();
   clearLights();
-  message = mode = '';
-  recording = false;
+  message = '';
 }
-function glow(note, wrong = false, ms = 400) {
+function glow(note, wrong = false, ms = 400, audible = true) {
   const p = pads[note];
   clearTimeout(p.timer);
   p.classList.remove('lit', 'miss');
@@ -280,10 +279,33 @@ function glow(note, wrong = false, ms = 400) {
   p.classList.add('lit');
   if (wrong) p.classList.add('miss');
   p.timer = setTimeout(() => p.classList.remove('lit', 'miss'), ms);
+  if (state === 'home') {
+    const key = status.querySelector('[data-scale="' + note + '"]');
+    if (key) {
+      clearTimeout(key.timer);
+      key.classList.add('lit');
+      key.timer = setTimeout(() => key.classList.remove('lit'), ms);
+    }
+  }
   performanceScene.hit(note);
-  sound.strike(note, wrong ? 0.55 : 0.93);
+  if (audible) sound.strike(note, wrong ? 0.55 : 0.93);
+}
+function openConcert(id) {
+  cancel();
+  state = 'studio';
+  render();
+  concert.enter(id);
 }
 function home() {
+  if (state === 'studio') {
+    concert.leave();
+    performanceScene.reframe();
+    const url = new URL(location.href);
+    if (url.searchParams.has('song')) {
+      url.searchParams.delete('song');
+      history.replaceState(null, '', url);
+    }
+  }
   cancel();
   state = 'home';
   render();
@@ -325,7 +347,8 @@ function hint() {
   progress();
 }
 function strike(note) {
-  if (inPanel || state === 'listen' || state === 'won' || mode === 'playing') return;
+  if (inPanel || state === 'listen' || state === 'won') return;
+  if (state === 'studio') return concert.hit(note);
   if (state === 'answer') {
     clearTimeout(helpTimer);
     pads[round.next].classList.remove('hint');
@@ -349,52 +372,10 @@ function strike(note) {
     progress();
   } else {
     glow(note);
-    if (recording) {
-      const t = performance.now();
-      record.push({ note, delay: record.length ? interval(t - recordAt) : 0 });
-      recordAt = t;
-      if (record.length === 16) recording = false;
-      render();
-    }
-  }
-}
-function replayTake() {
-  cancel();
-  mode = 'playing';
-  sound.unlock();
-  render();
-  let i = 0;
-  function play() {
-    if (i === record.length) {
-      mode = '';
-      render();
-      return;
-    }
-    glow(record[i++].note, false, Math.min(400, (record[i]?.delay || 550) * 0.72));
-    timeout = setTimeout(play, record[i]?.delay ?? 560);
-  }
-  play();
-}
-async function copyChallenge() {
-  const url = new URL(location.href);
-  url.search = '';
-  url.hash = encode(record);
-  try {
-    await navigator.clipboard.writeText(url.href);
-    message = 'copied';
-    render();
-  } catch {
-    panel(tr('Challenge link', '挑战链接'), '<input readonly aria-label="URL">');
-    $('dialog input').value = url.href;
-    $('dialog input').select();
   }
 }
 function panel(title, body) {
   inPanel = true;
-  if (mode === 'playing' || recording) {
-    cancel();
-    render();
-  }
   if (state === 'listen') {
     clearTimeout(timeout);
     clearLights();
@@ -405,9 +386,11 @@ function panel(title, body) {
     title +
     '</h2>' +
     body;
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
 }
 function closePanel(resume = true) {
+  if (state === 'studio') concert.closing();
+  dialog.className = '';
   inPanel = false;
   dialog.close();
   if (resume && state === 'listen') continueSong();
@@ -424,6 +407,7 @@ function chapters() {
   );
 }
 function help() {
+  if (state === 'studio') return concert.help();
   panel(
     tr('How to play', '玩法'),
     '<p>' +
@@ -446,8 +430,8 @@ function help() {
       '</p>' +
       '<p>' +
       tr(
-        'In Free Play, record 3–16 notes to make a challenge link. It carries notes and timing only.',
-        '在自由演奏中录下 3 至 16 个音，可复制挑战链接。链接只含音符和间隔。',
+        'Play scores to learn full melodies. Free Play records up to 4,096 notes. A 3–16 note take on the original eight pitches can become a challenge link.',
+        '点「整曲演奏」可看谱跟奏。「自由演奏」可录 4096 音，用原八音录下 3–16 个音可分享挑战。',
       ) +
       '</p>' +
       '<p>' +
@@ -494,28 +478,11 @@ function action(id) {
       if (message !== 'hint' && message !== 'wrong') round.assists++;
       hint();
       break;
-    case 'record':
-      cancel();
-      sound.unlock();
-      recording = true;
-      record = [];
-      render();
-      break;
-    case 'stop':
-      cancel();
-      render();
-      break;
-    case 'preview':
-      replayTake();
-      break;
-    case 'share':
-      copyChallenge();
+    case 'concert':
+      openConcert();
       break;
     case 'free':
-      cancel();
-      sound.unlock();
-      state = 'free';
-      render();
+      openConcert('free');
       break;
     case 'home':
       home();
@@ -524,6 +491,10 @@ function action(id) {
       lang = tr('zh', 'en');
       save('lang', lang);
       render();
+      if (state === 'studio') {
+        concert.pause();
+        concert.mount();
+      }
       break;
     case 'sound':
       sound.mute(!sound.muted);
@@ -542,6 +513,8 @@ function action(id) {
   }
 }
 document.addEventListener('click', (e) => {
+  const scale = e.target.closest('[data-scale]');
+  if (scale) strike(+scale.dataset.scale);
   const b = e.target.closest('[data-do]');
   if (b) action(b.dataset.do);
   if (e.target === dialog) closePanel();
@@ -553,6 +526,7 @@ dialog.addEventListener('cancel', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || inPanel) return;
   if (e.key === 'Escape') return home();
+  if (state === 'studio') return concert.keydown(e);
   const i = '12345678asdfjkl;'.indexOf(e.code === 'Semicolon' ? ';' : e.key.toLowerCase());
   if (i !== -1) {
     e.preventDefault();
@@ -565,10 +539,7 @@ document.addEventListener('visibilitychange', () => {
       clearTimeout(timeout);
       clearLights();
     }
-    if (mode === 'playing' || recording) {
-      cancel();
-      render();
-    }
+    if (state === 'studio') concert.pause();
     sound.hush();
   } else if (state === 'listen' && !inPanel) continueSong();
 });
@@ -585,4 +556,6 @@ performanceScene = canvas.getContext('webgl2', {
 })
   ? stage(canvas, strike, position)
   : still(canvas, position);
+if (!challenge && (concert.has(params.get('song')) || params.get('song') === 'free'))
+  openConcert(params.get('song'));
 $('#loading').classList.add('done');

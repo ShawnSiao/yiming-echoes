@@ -23,6 +23,10 @@ const tall = [
 export function still(canvas, positionNote) {
   canvas.parentElement.classList.add('still');
   const resize = () => {
+    const deck = document.querySelector('#concert');
+    canvas.style.height = deck.hidden
+      ? '100%'
+      : Math.min(innerHeight, (innerHeight - deck.offsetHeight) * 1.22) + 'px';
     const w = canvas.clientWidth,
       h = canvas.clientHeight,
       portrait = w / h < 0.94;
@@ -35,5 +39,5 @@ export function still(canvas, positionNote) {
   };
   resize();
   window.addEventListener('resize', resize);
-  return { hit() {}, celebrate() {}, chapter() {} };
+  return { reframe: resize, hit() {}, celebrate() {}, chapter() {} };
 }

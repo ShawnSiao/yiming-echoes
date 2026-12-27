@@ -1,0 +1,90 @@
+const ppq = 480;
+const tubularBells = 14; // General MIDI program 15, zero-based on the wire.
+
+// Standard MIDI File delta times use one to four big-endian groups of 7 bits.
+function writeDelta(track, ticks) {
+  if (!Number.isSafeInteger(ticks) || ticks < 0 || ticks > 0x0fffffff) {
+    throw new RangeError('MIDI event gap is out of range');
+  }
+  if (ticks >= 1 << 21) track.push(0x80 | (ticks >> 21));
+  if (ticks >= 1 << 14) track.push(0x80 | ((ticks >> 14) & 0x7f));
+  if (ticks >= 1 << 7) track.push(0x80 | ((ticks >> 7) & 0x7f));
+  track.push(ticks & 0x7f);
+}
+
+export function toMidi(events, bpm = 96, score) {
+  const tempo = Math.round(60_000_000 / bpm);
+  if (!Number.isFinite(bpm) || tempo < 1 || tempo > 0xffffff) {
+    throw new RangeError('Invalid MIDI tempo');
+  }
+  if (!Array.isArray(events) || events.length > 4096) {
+    throw new RangeError('Expected at most 4096 MIDI notes');
+  }
+
+  // Convert absolute milliseconds using the exact tempo written to the file.
+  // Rounding each interval separately would move the beat over a long take.
+  const ticks = (ms) => Math.round((ms * 1000 * ppq) / tempo);
+  const messages = [];
+  const releases = new Map();
+  let previous = 0;
+  for (const { midi, time, duration = 500 } of events) {
+    if (!Number.isInteger(midi) || midi < 48 || midi > 96) {
+      throw new RangeError('Expected a bell pitch from MIDI 48 to 96');
+    }
+    if (!Number.isFinite(time) || time < previous || !Number.isFinite(duration) || duration < 0) {
+      throw new RangeError('Expected ordered note times and nonnegative durations in milliseconds');
+    }
+    previous = time;
+    const start = ticks(time);
+    const end = Math.max(start + 1, ticks(time + duration));
+    const last = releases.get(midi);
+    // A key can only ring once on a given channel. Merge unisons on the
+    // same tick and end an earlier strike before a retrigger of that key.
+    if (last?.start === start) {
+      last.tick = Math.max(last.tick, end);
+      continue;
+    }
+    if (last) last.tick = Math.min(last.tick, start);
+    const release = { tick: end, start, status: 0x80, midi };
+    releases.set(midi, release);
+    messages.push({ tick: start, status: 0x90, midi }, release);
+  }
+  messages.sort((a, b) => a.tick - b.tick || a.status - b.status);
+
+  const track = [0, 0xff, 0x51, 3, tempo >> 16, (tempo >> 8) & 0xff, tempo & 0xff, 0, 0xc0, tubularBells];
+  if (score) track.push(0, 0xff, 0x58, 4, score.meter, 2, 24, 8);
+  let cursor = 0;
+  for (const { tick, status, midi } of messages) {
+    writeDelta(track, tick - cursor);
+    track.push(status, midi, status === 0x90 ? 92 : 0);
+    cursor = tick;
+  }
+  // Keep the last written rest so a MIDI loop lasts a whole number of bars.
+  writeDelta(track, score ? Math.max(0, Math.round(score.total * ppq) - cursor) : 0);
+  track.push(0xff, 0x2f, 0);
+
+  const file = new Uint8Array(22 + track.length);
+  file.set([
+    0x4d,
+    0x54,
+    0x68,
+    0x64,
+    0,
+    0,
+    0,
+    6, // MThd
+    0,
+    0,
+    0,
+    1,
+    ppq >> 8,
+    ppq & 0xff, // format 0, one track
+    0x4d,
+    0x54,
+    0x72,
+    0x6b, // MTrk
+  ]);
+  new DataView(file.buffer).setUint32(18, track.length);
+  file.set(track, 22);
+  return file;
+}

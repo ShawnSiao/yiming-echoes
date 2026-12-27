@@ -8,6 +8,8 @@ export const levels = [
 ];
 
 const semitones = [0, 2, 4, 5, 7, 9, 11, 12];
+// Accidentals use the lower of the two adjacent natural notes.
+const nearestSlot = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
 const bell = [0, 1, 0, 1, 2, 3, 2, 3];
 const landscapePan = [-0.48, -0.22, 0.22, 0.48];
 const portraitPan = [-0.4, 0.4, -0.4, 0.4];
@@ -47,24 +49,27 @@ function mallet(samples, note) {
   }
 }
 
-// One lazily rendered stereo buffer per pitch. Reflections are part of the
-// buffer, so even a mid-phrase stop silences the whole lake with one fade.
-function renderBell(context, note, pan) {
+// Each register has its own resonance. Thin the sub-octave below C4 and
+// soften the upper partials above C5, preserving the original eight tones.
+function renderBell(context, note, pan, midi) {
   const column = bell[note];
   const side = note === 2 || note === 3 || note >= 6;
-  const hz = 440 * 2 ** ((semitones[note] - 9) / 12);
-  const decay = (side ? 2.45 : 2.85) - 0.12 * column;
-  const dry = new Float32Array(rate * 3);
+  const hz = 440 * 2 ** ((midi - 69) / 12);
+  const low = Math.max(0, (60 - midi) / 12);
+  const high = Math.max(0, (midi - 72) / 24);
+  const sheen = 1 + 0.26 * low - 0.72 * high;
+  const decay = ((side ? 2.45 : 2.85) - 0.12 * column) * (1 + 0.22 * low - 0.26 * high);
+  const dry = new Float32Array(rate * (3 + 0.62 * low - 0.72 * high));
   mallet(dry, note);
   mode(dry, 870 + column * 82, 0.12, 0.069, 0.0009);
-  mode(dry, hz * 0.499, side ? 0.15 : 0.34, decay * 0.73, 0.012);
-  mode(dry, hz, 0.91, decay, 0.006);
-  mode(dry, hz + 1.52 + column * 0.23, 0.135, decay * 0.88, 0.014);
-  mode(dry, hz * 2.008, side ? 0.35 : 0.21, decay * 0.57, 0.003);
-  mode(dry, hz * 2.76, side ? 0.15 : 0.082, 0.65, 0.002);
-  mode(dry, hz * 3.065, 0.087, 0.59, 0.004);
-  mode(dry, hz * 4.12, side ? 0.082 : 0.043, 0.33, 0.0013);
-  mode(dry, hz * 5.34, 0.031, 0.19, 0.002);
+  mode(dry, hz * 0.499, (side ? 0.15 : 0.34) * (1 - 0.58 * low), decay * 0.73, 0.012);
+  mode(dry, hz, 0.91 - 0.22 * high + 0.06 * low, decay, 0.006);
+  mode(dry, hz + 1.52 + column * 0.23, 0.135 - 0.05 * high, decay * 0.88, 0.014);
+  mode(dry, hz * 2.008, (side ? 0.35 : 0.21) * sheen, decay * 0.57, 0.003);
+  mode(dry, hz * 2.76, (side ? 0.15 : 0.082) * sheen, 0.65, 0.002);
+  mode(dry, hz * 3.065, 0.087 * sheen, 0.59, 0.004);
+  mode(dry, hz * 4.12, (side ? 0.082 : 0.043) * sheen, 0.33, 0.0013);
+  mode(dry, hz * 5.34, 0.031 * sheen, 0.19, 0.002);
 
   const buffer = context.createBuffer(2, dry.length, rate);
   const left = buffer.getChannelData(0);
@@ -79,18 +84,34 @@ function renderBell(context, note, pan) {
     filtered += 0.24 * (dry[i] - filtered);
     dry[i] = filtered;
   }
-  for (const [msL, msR, gain] of [
+  // At some transpositions the reflections reinforce the opposite ear.
+  // Keep the direct strike prominent enough to locate the two inner bells.
+  const room = midi === 60 + semitones[note] ? 1 : 0.75;
+  for (const [msL, msR, amount] of [
     [27, 34, 0.026],
     [66, 53, 0.018],
     [102, 128, 0.015],
     [207, 181, 0.011],
     [339, 366, 0.006],
   ]) {
+    const gain = amount * room;
     const dl = (rate * msL) / 1000,
       dr = (rate * msR) / 1000;
     for (let i = dl; i < dry.length; i++) left[i] += gain * dry[i - dl];
     for (let i = dr; i < dry.length; i++) right[i] += gain * dry[i - dr];
   }
+  return buffer;
+}
+
+// A small, centered wooden block with a higher accent on the downbeat.
+function renderClick(context, strong) {
+  const buffer = context.createBuffer(1, rate * 0.16, rate);
+  const wood = buffer.getChannelData(0);
+  const hz = strong ? 1030 : 775;
+  mallet(wood, strong ? 9 : 8);
+  mode(wood, hz, 0.4, 0.128, 0.0014);
+  mode(wood, hz * 1.82, 0.115, 0.061, 0.001);
+  mode(wood, hz * 2.67, 0.052, 0.034, 0.0008);
   return buffer;
 }
 
@@ -126,6 +147,8 @@ export class Sound {
     this.muted = false;
     this.pan = landscapePan;
     this.voices = new Set();
+    this.buffers = new Map();
+    this.clicks = [];
     this.generation = 0;
   }
 
@@ -134,7 +157,7 @@ export class Sound {
     if (pan === this.pan) return;
     this.pan = pan;
     // Stereo is baked into each buffer. Let existing tails ring out.
-    this.buffers = [];
+    this.buffers.clear();
   }
 
   async unlock() {
@@ -153,7 +176,6 @@ export class Sound {
         output.connect(context.destination);
         this.context = context;
         this.output = output;
-        this.buffers = [];
       }
       if (this.context.state !== 'running') await this.context.resume();
       return this.context.state === 'running' && !this.muted;
@@ -163,15 +185,55 @@ export class Sound {
   }
 
   strike(note, velocity = 1) {
-    if (!Number.isInteger(note) || note < 0 || note >= 8 || !(velocity > 0)) return;
-    this.play([[0, note, Math.min(1, velocity)]]);
+    this.pitch(60 + semitones[note], velocity, 0, 0, note);
+  }
+
+  // Nearby semitones share a waveform, keeping the rate shift within three
+  // semitones so the hammer attack and reflections retain their time scale.
+  pitch(midi, velocity = 0.88, delay = 0, beatsSeconds = 0, slot) {
+    if (!Number.isInteger(midi) || midi < 48 || midi > 96) return;
+    if (!Number.isFinite(velocity) || velocity <= 0 || !Number.isFinite(delay)) return;
+    slot ??= midi >= 72 && midi % 12 === 0 ? 7 : nearestSlot[midi % 12];
+    if (!Number.isInteger(slot) || slot < 0 || slot >= 8) return;
+    const base = 60 + semitones[slot];
+    const root = Math.max(48, Math.min(96, base + 6 * Math.round((midi - base) / 6)));
+    const speed = 2 ** ((midi - root) / 12);
+    this.schedule((start) => {
+      const buffer = this.tone(slot, root);
+      this.startVoice(buffer, start + Math.max(0, delay), Math.min(1, velocity), speed, beatsSeconds);
+    });
+  }
+
+  click(strong = false, delay = 0) {
+    if (!Number.isFinite(delay)) return;
+    this.schedule((start) => {
+      const buffer = (this.clicks[strong ? 1 : 0] ??= renderClick(this.context, strong));
+      this.startVoice(buffer, start + Math.max(0, delay), strong ? 0.27 : 0.19);
+    });
   }
 
   cue(kind) {
-    if (Object.hasOwn(cues, kind)) this.play(cues[kind]);
+    if (!Object.hasOwn(cues, kind)) return;
+    this.schedule((start) => {
+      for (const [offset, note, velocity, speed] of cues[kind]) {
+        this.startVoice(this.tone(note), start + offset, velocity, speed);
+      }
+    });
   }
 
-  async play(score) {
+  tone(slot, root = 60 + semitones[slot]) {
+    const key = root * 8 + slot;
+    let buffer = this.buffers.get(key);
+    if (buffer) this.buffers.delete(key);
+    else {
+      if (this.buffers.size >= 12) this.buffers.delete(this.buffers.keys().next().value);
+      buffer = renderBell(this.context, slot, this.pan, root);
+    }
+    this.buffers.set(key, buffer);
+    return buffer;
+  }
+
+  async schedule(emit) {
     if (this.muted) return;
     if (this.context?.state !== 'running') {
       const generation = this.generation,
@@ -179,33 +241,43 @@ export class Sound {
       if (!(await this.unlock()) || generation !== this.generation || performance.now() - request > 240)
         return;
     }
-    const context = this.context;
-    const start = context.currentTime;
-    for (const [offset, note, velocity, speed = 1] of score) {
-      while (this.voices.size >= 16) this.release(this.voices.values().next().value);
-      const source = context.createBufferSource();
-      const gain = context.createGain();
-      source.buffer = this.buffers[note] ??= renderBell(context, note, this.pan);
-      source.playbackRate.value = speed;
-      gain.gain.value = velocity;
-      source.connect(gain);
-      gain.connect(this.output);
-      const voice = { source, gain };
-      this.voices.add(voice);
-      source.onended = () => {
-        this.voices.delete(voice);
-        source.disconnect();
-        gain.disconnect();
-      };
-      source.start(start + offset);
+    emit(this.context.currentTime);
+  }
+
+  startVoice(buffer, start, velocity, speed = 1, beatsSeconds = 0) {
+    while (this.voices.size >= 24) this.release(this.voices.values().next().value);
+    const source = this.context.createBufferSource();
+    const gain = this.context.createGain();
+    source.buffer = buffer;
+    source.playbackRate.value = speed;
+    gain.gain.value = velocity;
+    source.connect(gain);
+    gain.connect(this.output);
+    const voice = { source, gain, start };
+    this.voices.add(voice);
+    source.onended = () => {
+      this.voices.delete(voice);
+      source.disconnect();
+      gain.disconnect();
+    };
+    source.start(start);
+    if (Number.isFinite(beatsSeconds) && beatsSeconds > 0 && beatsSeconds < buffer.duration / speed) {
+      // The damper touches at note-off. Let the room and bronze decay together.
+      const contact = start + beatsSeconds;
+      const end = contact + 0.32 + 0.38 * Math.min(1, beatsSeconds);
+      gain.gain.setValueAtTime(velocity, contact);
+      gain.gain.linearRampToValueAtTime(0, end);
+      source.stop(end);
     }
   }
 
   release(voice, fade = 0.026) {
     this.voices.delete(voice);
-    const { source, gain } = voice;
+    const { source, gain, start } = voice;
     const now = this.context.currentTime;
-    gain.gain.setValueAtTime(gain.gain.value, now);
+    const amplitude = start > now ? 0 : gain.gain.value;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(amplitude, now);
     gain.gain.linearRampToValueAtTime(0, now + fade);
     source.stop(now + fade);
   }

@@ -15,3 +15,7 @@ Selected production prompt excerpts, in the original Chinese
 “有立体感与余韵，适度回声，不刺耳不轰鸣。”
 
 “长度3/4/5/6/7/8，3-4关起可用侧音，首关只正面且不同钟。”
+
+The concert update adds complete monophonic scores, four octaves, chromatic keys, guided practice, timing challenges and MIDI export. The user directed this change with the following prompt excerpt.
+
+“把音符，音阶之类的显示在上面，要求能真正演奏古代或者现代曲目。”

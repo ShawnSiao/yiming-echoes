@@ -13,15 +13,32 @@ class Device {
   }
   createBuffer(count, length, sampleRate) {
     const data = Array.from({ length: count }, () => new Float32Array(length));
-    return { sampleRate, getChannelData: (i) => data[i] };
+    return { sampleRate, duration: length / sampleRate, getChannelData: (i) => data[i] };
   }
   createGain() {
-    return { ...node, gain: { setValueAtTime() {}, linearRampToValueAtTime() {} } };
+    return {
+      ...node,
+      gain: {
+        events: [],
+        setValueAtTime(value, time) {
+          this.events.push([value, time]);
+        },
+        linearRampToValueAtTime(value, time) {
+          this.events.push([value, time]);
+        },
+        cancelScheduledValues(time) {
+          this.events = this.events.filter(([, at]) => at < time);
+        },
+      },
+    };
   }
   createBufferSource() {
     const source = {
       ...node,
       playbackRate: {},
+      connect(target) {
+        this.level = target.gain;
+      },
       start(time) {
         this.startAt = time;
       },
@@ -105,6 +122,86 @@ test('both pitches follow their bell across portrait and landscape rotations', a
       assert.equal(hit(note), buffer);
     }
   }
+});
+
+test('all 49 semitones have a pitched fundamental and bounded sample storage', async () => {
+  globalThis.AudioContext = Device;
+  const sound = new Sound();
+  await sound.unlock();
+  const { sources } = sound.context;
+  for (let midi = 48; midi <= 96; midi++) {
+    sound.pitch(midi);
+    const { buffer, playbackRate, level } = sources.at(-1);
+    const speed = playbackRate.value;
+    assert.equal(level.value, 0.88);
+    const hz = 440 * 2 ** ((midi - 69) / 12);
+    const left = buffer.getChannelData(0);
+    const right = buffer.getChannelData(1);
+    const mono = left.map((x, i) => (x + right[i]) / 2);
+    assert.ok(amplitude(mono, buffer.sampleRate, hz / speed) > 0.035, 'MIDI ' + midi);
+    assert.ok(mono.every((x) => Math.abs(x) < 0.5));
+    assert.ok(buffer.duration / speed > 1.7);
+    assert.ok(sound.buffers.size <= 12);
+    assert.ok(sound.voices.size <= 24);
+  }
+  for (const bad of [47, 97, 62.5, NaN]) sound.pitch(bad);
+  sound.pitch(60, 0);
+  sound.pitch(60, 1, 0, 0, 8);
+  assert.equal(sources.length, 49);
+  assert.equal(sources[0].buffer, sources[1].buffer);
+  assert.ok(sources[0].buffer.duration > sources.at(-1).buffer.duration);
+});
+
+test('concert pitches retain game timbres while explicit slots relocate the same note', async () => {
+  globalThis.AudioContext = Device;
+  const sound = new Sound();
+  await sound.unlock();
+  const { sources } = sound.context;
+  for (const [slot, midi] of [60, 62, 64, 65, 67, 69, 71, 72].entries()) {
+    sound.strike(slot);
+    sound.pitch(midi);
+    assert.equal(sources.at(-1).buffer, sources.at(-2).buffer);
+  }
+  for (const portrait of [false, true]) {
+    sound.setPortrait(portrait);
+    for (let slot = 0; slot < 8; slot++) {
+      sound.pitch(69, 1, 0, 0, slot);
+      const { buffer } = sources.at(-1);
+      const left = energy(buffer.getChannelData(0));
+      const right = energy(buffer.getChannelData(1));
+      assert.equal(left > right, portrait ? slot % 2 === 0 : slot < 4);
+    }
+  }
+});
+
+test('lookahead uses the device clock, damps at note-off, and cancels the metronome', async () => {
+  globalThis.AudioContext = Device;
+  const sound = new Sound();
+  await sound.unlock();
+  sound.pitch(58, 0.7, 0.125, 0.5);
+  sound.click(true, 0.125);
+  sound.click(false, 0.625);
+  sound.click(false, 1.125);
+  const [lead, accent, weak, next] = sound.context.sources;
+  assert.equal(lead.startAt, 1.125);
+  assert.equal(lead.startAt, accent.startAt);
+  assert.deepEqual(lead.level.events[0], [0.7, 1.625]);
+  assert.ok(lead.stopAt > 1.925 && lead.stopAt < 2.4);
+  assert.equal(weak.startAt, 1.625);
+  assert.ok(accent.level.value > weak.level.value);
+  assert.ok(accent.buffer.duration < 0.2);
+  assert.ok(energy(accent.buffer.getChannelData(0)) > 0);
+  assert.equal(weak.buffer, next.buffer);
+  assert.notEqual(accent.buffer, weak.buffer);
+  sound.hush();
+  for (const source of sound.context.sources) {
+    assert.ok(source.stopAt < source.startAt);
+    assert.ok(source.level.events.every(([value]) => value === 0));
+  }
+  sound.mute(true);
+  sound.click();
+  sound.pitch(60);
+  assert.equal(sound.context.sources.length, 4);
 });
 
 test('a cut releases future strokes too, and unmute only allows fresh hits', async () => {

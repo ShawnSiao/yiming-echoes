@@ -3,19 +3,23 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <title>Echoes of Bronze · 一鸣千年 | 3D musical memory game</title>
+    <title>Echoes of Bronze · 一鸣千年 | 3D bell game &amp; music studio</title>
     <meta
       name="description"
-      content="Listen to four Chinese bronze bells, then play the echo. A 3D musical memory game with six original melodies and challenges you can compose for friends."
+      content="Play a 3D set of Chinese bronze bells. Read complete melodies, follow the score or test your ear in six memory challenges."
     />
     <meta name="theme-color" content="#0b222b" />
     <meta property="og:title" content="Echoes of Bronze · 一鸣千年" />
-    <meta property="og:description" content="Four bells. Eight notes. Can you play the echo?" />
+    <meta
+      property="og:description"
+      content="From a Ming ritual score to modern melodies. Play the bells or test your memory."
+    />
     <meta property="og:image" content="https://shawnsiao.github.io/yiming-echoes/echoes.jpg" />
     <link rel="icon" href="./seal.svg" type="image/svg+xml" />
     <link rel="preload" as="font" href="./cormorant.woff2" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="./style.css" />
-    <script defer src="./game.js"></script>
+    <link rel="stylesheet" href="./concert.css" />
+    <script defer src="./game.js?v=concert"></script>
   </head>
   <body>
     <main id="game" data-state="home">
@@ -31,6 +35,7 @@
         <div id="status" aria-live="polite" aria-atomic="true"></div>
         <nav id="actions"></nav>
       </section>
+      <section id="concert" hidden></section>
       <div id="loading"><img src="./seal.svg" width="60" height="60" alt="一鸣千年" />Echoes of Bronze</div>
     </main>
     <dialog id="dialog" aria-labelledby="panel-title"><article></article></dialog>
