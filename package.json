@@ -1,0 +1,18 @@
+{
+  "name": "yiming-echoes",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/*.test.js",
+    "start": "node build.mjs --serve"
+  },
+  "dependencies": {
+    "@fontsource/cormorant-garamond": "6.0.1",
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
