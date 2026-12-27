@@ -1,7 +1,10 @@
-import { repertoire } from './repertoire.js';
+import { readMidi } from './import-midi.js';
+import { songs, prepare } from './program.js';
+import { grandScale, soundPosition } from './voicing.js';
+import { treble } from './staff.js';
 import { keys, pitchName, parseNotation, tonic, degree } from './notation.js';
 import { Transport } from './transport.js';
-import { arrange, sectionAt, keyboardFor, diatonic, black, ming, toPerformance } from './music.js';
+import { sectionAt, keyboardFor, diatonic, black, toPerformance } from './music.js';
 import {
   bellLabels,
   drawPage,
@@ -16,7 +19,6 @@ import { encode } from './score.js';
 import { toMidi } from './midi.js';
 
 const $ = (s) => document.querySelector(s);
-const songs = [repertoire[0], ming, ...repertoire.slice(1)].map(arrange);
 const baseMap = (base) => diatonic.map((x) => x + base);
 
 export function makeConcert({
@@ -50,7 +52,14 @@ export function makeConcert({
   const tool = (action, label, id, cls = '') =>
     btn(action, '', id, 'tool ' + cls, 'title="' + label + '" aria-label="' + label + '"');
   const t = new Transport(sound, update, pulse, finish);
-  let selected = songs[0],
+  let notation = saved('notation');
+  const useStaff = () => (notation ? notation === 'staff' : lang() === 'en');
+  let locked = false,
+    compact = saved('compact') === 'yes',
+    selected = songs[0],
+    imported,
+    importedBytes,
+    importedTitle,
     free = false,
     base = 60,
     mapping = baseMap(base),
@@ -68,6 +77,8 @@ export function makeConcert({
     freeKey = 'C',
     draft;
   try {
+    t.ensemble = saved('ensemble') !== 'off';
+    t.pan = (midi) => locationOf(midi).pan;
     const raw = JSON.parse(saved('personal'));
     if (raw) custom = readDraft(raw);
     const last = JSON.parse(saved('take'));
@@ -78,7 +89,7 @@ export function makeConcert({
     if (!notes.some((n) => n.midi !== null))
       throw { en: 'Include at least one pitch.', zh: '请至少写一个有音高的音符。' };
     const title = raw.title.trim();
-    return arrange({
+    return prepare({
       id: 'mine',
       raw,
       notes,
@@ -100,7 +111,7 @@ export function makeConcert({
     });
   }
   function allSongs() {
-    return custom ? [...songs, custom] : songs;
+    return [...songs, custom, imported?.song].filter(Boolean);
   }
   function enter(id) {
     leave();
@@ -113,11 +124,12 @@ export function makeConcert({
         allSongs().find((s) => s.id === saved('lastSong')) ??
         songs[0];
       t.load(selected);
-      save('lastSong', selected.id);
+      if (selected.id !== 'imported') save('lastSong', selected.id);
     }
     const url = new URL(location.href);
     if (!url.hash) {
-      if (!free && selected.id === 'mine') url.searchParams.delete('song');
+      url.searchParams.delete('book');
+      if (!free && selected.category === 'mine') url.searchParams.delete('song');
       else url.searchParams.set('song', free ? 'free' : selected.id);
       history.replaceState(null, '', url);
     }
@@ -138,10 +150,42 @@ export function makeConcert({
     root.hidden = true;
     root.innerHTML = '';
   }
+  function options() {
+    const rackSize = free ? 8 : (selected.tuning?.length ?? 8) / 2;
+    const rack =
+      scene().wide && (free || selected.tuning)
+        ? btn(
+            'rack',
+            compact ? tr('4 · Auto', '四钟换区') : tr(rackSize + ' · Fixed', rackSize + ' 钟固定'),
+            'rack',
+            'switch',
+            'title="' + tr('Toggle fixed and adaptive bells', '切换固定排音与四钟换区') + '"',
+          )
+        : '';
+    if (free) return rack;
+    const strings = selected.accompaniment.length
+      ? btn(
+          'ensemble',
+          t.ensemble ? tr('Duet', '合奏') : tr('Solo', '独奏'),
+          'strings',
+          'switch',
+          'aria-pressed="' + t.ensemble + '" title="' + tr('Toggle accompaniment', '切换拨弦伴奏') + '"',
+        )
+      : '';
+    const staff = btn(
+      'notation',
+      useStaff() ? tr('Staff', '五线谱') : tr('Numbers', '简谱'),
+      'staff',
+      'switch',
+      'title="' + tr('Switch notation', '切换谱面') + '"',
+    );
+    return staff + strings + rack;
+  }
   function mount() {
     if (root.hidden) return;
     const name = free ? tr('Free play', '自由演奏') : trSong(selected);
     const key = prettyKey(currentKey);
+    root.classList.toggle('staff-mode', !free && useStaff());
     root.innerHTML =
       '<div class="concert-heading">' +
       btn('library', name, '', 'song-name') +
@@ -151,7 +195,9 @@ export function makeConcert({
       '<div class="desk">' +
       '<div class="readout">' +
       btn('library', tr('Scores', '曲库'), 'library', 'library-button') +
-      '<div id="section-name"></div><span id="now-note" aria-live="polite"></span>' +
+      '<div id="section-name"></div><div class="score-options">' +
+      options() +
+      '</div><span id="now-note" aria-live="polite"></span>' +
       (free
         ? btn('tonality', '1 = ' + key, '', 'plain')
         : btn('score', tr('Full score', '全谱'), 'score', 'plain')) +
@@ -160,7 +206,9 @@ export function makeConcert({
         ? '<div class="take-line"><div id="played"></div></div>'
         : '<div class="score-strip">' +
           tool('prev', tr('Previous bar', '上一小节'), 'prev') +
-          '<div class="meter-info"><b>1 = ' +
+          '<div class="meter-info">' +
+          (useStaff() ? treble : '') +
+          '<b>1 = ' +
           key +
           '</b><span>' +
           selected.meter +
@@ -200,8 +248,7 @@ export function makeConcert({
             (!events.length ? btn('edit', tr('Write score', '写简谱'), 'pen') : '');
       return;
     }
-    const paused = t.mode === 'paused',
-      running = t.running;
+    const paused = t.mode === 'paused';
     const demo = t.mode === 'demo',
       rhythm = t.mode === 'rhythm';
     $('#transport').innerHTML =
@@ -232,37 +279,67 @@ export function makeConcert({
       tool('loop', tr('Loop this phrase', '循环当前乐段'), 'loop', t.loop ? 'active' : '') +
       tool('settings', tr('Score tools', '乐谱工具'), 'dots');
   }
+  function layoutFor(base) {
+    if (!scene().wide || compact) return null;
+    if (!free) return selected.tuning;
+    const notes = grandScale(Math.min(72, base));
+    if (notes.at(-1) > 96) {
+      notes[15] = 82;
+      notes.sort((a, b) => a - b);
+    }
+    return notes;
+  }
+  function locationOf(midi) {
+    const index = mapping.indexOf(midi);
+    const voice = soundPosition(midi, base, locked ? mapping : null, (i) => scene().pan(i));
+    return { ...voice, index };
+  }
   function instrument(midi, replayLayout) {
     const event = free ? null : t.target;
     const map = replayLayout ?? (event && event.midi !== null ? event : keyboardFor(midi ?? base, base));
-    mapping = free && !playing ? baseMap(map.base) : map.mapping;
-    if (!$('#keybed').children.length || base !== map.base || $('#keybed').dataset.key !== currentKey) {
-      base = map.base;
-      if (free) $('#section-name').textContent = 'C' + (base / 12 - 1) + ' – C' + base / 12;
-      $('#keybed').dataset.key = currentKey;
-      $('#keybed').innerHTML = drawKeys(base, currentKey);
+    base = map.base;
+    const fixed = layoutFor(base);
+    locked = !!fixed;
+    mapping = fixed ?? (free && !playing ? baseMap(base) : map.mapping);
+    const keyboard = $('#keybed');
+    const spans = locked && innerWidth >= 740;
+    const entire = free && spans && innerWidth >= 1160;
+    const start = entire ? 48 : spans ? Math.min(base, Math.floor(mapping[0] / 12) * 12) : base;
+    const octaves = entire
+      ? 4
+      : spans
+        ? Math.max(1, Math.ceil((Math.max(mapping.at(-1), base + 12) - start) / 12))
+        : 1;
+    const size = base + '-' + start + '-' + octaves + currentKey;
+    if (keyboard.dataset.range !== size) {
+      keyboard.dataset.range = size;
+      keyboard.dataset.octaves = octaves;
+      keyboard.innerHTML = drawKeys(start, currentKey, octaves, base);
       $('[data-music=up]').disabled = base >= 84;
       $('[data-music=down]').disabled = base <= 48;
+      if (free)
+        $('#section-name').textContent = 'C' + (start / 12 - 1) + ' – C' + (start / 12 - 1 + octaves);
     }
-    const signature = mapping.join('-') + currentKey;
+    const signature = mapping.join('-') + currentKey + locked;
     if (signature !== marked) {
-      bellLabels(pads, mapping, currentKey);
+      bellLabels(pads, mapping, currentKey, true, locked);
       marked = signature;
+      scene().rack?.(mapping.length / 2, locked);
     }
     pads.forEach((pad, i) =>
       pad.classList.toggle(
         'target',
-        !!event && event.midi !== null && i === event.slot && t.mode !== 'finished',
+        event?.midi != null && mapping[i] === event.midi && t.mode !== 'finished',
       ),
     );
-    for (const key of $('#keybed').children)
+    for (const key of keyboard.children)
       key.classList.toggle('target', !!event && t.mode !== 'finished' && +key.dataset.piano === event.midi);
   }
   function update() {
     if (root.hidden) return;
+    if (t.mode !== 'finished') $('#recital')?.remove();
     instrument();
     if (free) {
-      $('#section-name').textContent = 'C' + (base / 12 - 1) + ' – C' + base / 12;
       if (!$('#played').children.length && !recording) showTake();
       scene().chapter(0, 0);
       return;
@@ -278,7 +355,7 @@ export function makeConcert({
     }
     if (!$('#paper [data-index="' + n.index + '"]')) {
       const paper = $('#paper');
-      paper.innerHTML = drawPage(selected, n.measure, paper.clientWidth);
+      paper.innerHTML = drawPage(selected, n.measure, paper.clientWidth, useStaff());
     }
     const bar = selected.bars.length;
     $('#section-name').innerHTML =
@@ -316,7 +393,7 @@ export function makeConcert({
     scene().chapter(Math.min(5, Math.floor((6 * current) / selected.total)), t.mode === 'finished' ? 1 : 0);
   }
   function pulse(n) {
-    flash(n.slot, false, Math.min(370, (n.beats * 42000) / t.bpm), false);
+    flash(mapping.indexOf(n.midi), false, Math.min(370, (n.beats * 42000) / t.bpm), false);
     lightKey(n.midi);
   }
   function lightKey(midi) {
@@ -327,6 +404,15 @@ export function makeConcert({
     key.timer = setTimeout(() => key.classList.remove('pressed'), 180);
   }
   function finish(mode) {
+    if (
+      mode === 'rhythm' &&
+      selected.category !== 'mine' &&
+      !t.loop &&
+      t.judge.notes.length === selected.attacks.length
+    ) {
+      const name = 'best-' + selected.id;
+      save(name, Math.max(Number(saved(name)) || 0, t.judge.accuracy));
+    }
     finishText =
       mode === 'rhythm'
         ? tr('Accuracy ', '准确率 ') + t.judge.accuracy + '%'
@@ -339,10 +425,46 @@ export function makeConcert({
     update();
     controls();
     scene().celebrate();
+    if (mode !== 'demo') {
+      const panel = document.createElement('section');
+      panel.id = 'recital';
+      panel.setAttribute('aria-label', tr('Performance results', '演奏成绩'));
+      const heading =
+        mode === 'rhythm'
+          ? t.judge.accuracy + '%'
+          : t.wrongs
+            ? tr('Played to the end', '曲终')
+            : tr('Perfect notes', '一音不差');
+      const stats =
+        mode === 'rhythm'
+          ? t.judge.hits +
+            tr(' on time · ', ' 命中 · ') +
+            t.judge.missed +
+            tr(' missed · ', ' 漏音 · ') +
+            t.judge.wrong +
+            tr(' extra', ' 误击')
+          : finishText;
+      panel.innerHTML =
+        '<div><b>' +
+        heading +
+        '</b><span>' +
+        stats +
+        '</span></div>' +
+        btn('again', tr('Again', '再来一次'), 'replay') +
+        (mode === 'guide'
+          ? btn('rhythm', tr('Try rhythm', '挑战节奏'), 'pulse', 'gold')
+          : btn('library', tr('Songbook', '曲库'), 'library', 'gold')) +
+        tool('dismiss', tr('Close', '关闭'), 'x');
+      panel.dataset.mode = mode;
+      root.append(panel);
+    }
   }
-  function perform(midi, slot) {
+  function perform(midi) {
     if (playing || (!free && t.mode === 'demo')) return;
-    slot ??= keyboardFor(midi, base).slot;
+    $('#recital')?.remove();
+    const voice = locationOf(midi);
+    const slot = voice.index;
+
     if (free) {
       if (recording) {
         const stamp = performance.now();
@@ -358,9 +480,9 @@ export function makeConcert({
       $('#now-note').textContent = pitchName(midi, currentKey);
     }
     const ok = free || t.answer(midi);
-    sound.pitch(midi, 0.94, 0, 0, slot);
-    if (mapping[slot] === midi) flash(slot, !ok, 220, false);
-    else scene().hit(slot);
+    sound.pitch(midi, 0.94, 0, 0, voice.slot, voice.pan);
+    if (slot >= 0 && mapping[slot] === midi) flash(slot, !ok, 220, false);
+    else if (!locked) scene().hit(voice.slot);
     lightKey(midi);
     if (!free) {
       if (t.mode === 'guide') update();
@@ -390,7 +512,7 @@ export function makeConcert({
           .join('') ||
         '<p>' +
           tr(
-            'Play the bells or keys. Use [ and ] to change octave.',
+            'Play the bells or keys. Use [ and ] to shift the rack.',
             '敲钟或按琴键演奏，左右箭头切换八度。',
           ) +
           '</p>';
@@ -422,12 +544,16 @@ export function makeConcert({
     const start = performance.now();
     function next() {
       const { midi, base: recordedBase } = events[i++];
-      const layout = keyboardFor(midi, recordedBase ?? base);
+      const register = recordedBase ?? base;
+      const layout = keyboardFor(midi, register);
+      if (layoutFor(register)?.includes(midi) || (innerWidth >= 1160 && layoutFor(register)))
+        layout.base = register;
       instrument(midi, layout);
-      flash(layout.slot, false, 200, false);
+      const voice = locationOf(midi);
+      if (voice.index >= 0) flash(voice.index, false, 200, false);
       lightKey(midi);
       showTake(midi);
-      sound.pitch(midi, 0.92, 0, 0, layout.slot);
+      sound.pitch(midi, 0.92, 0, 0, layout.slot, voice.pan);
       $('#now-note').textContent = pitchName(midi, currentKey);
       if (i < events.length)
         recordTimer = setTimeout(next, Math.max(0, start + events[i].time - performance.now()));
@@ -492,51 +618,231 @@ export function makeConcert({
               '录奏最多保存 4096 次敲击，最近一次留在本机。重录前可导出 MIDI。C4–C5 的自然音录下 3–16 个即可生成记忆挑战。',
             )
           : tr(
-              'Follow waits for the indicated note. In Rhythm, listen for the count-in, then match pitch and beat. Bells shift registers and tune to accidentals automatically. Tap any note to start there.',
-              '跟奏会等你弹对才继续。节奏模式先听一小节预备拍，再按拍敲出正确音高。钟面会随乐谱自动换音区、切换升降音。点谱面上的音可从那里开始。',
+              'Follow waits for the indicated note. In Rhythm, listen for the count-in, then match pitch and beat. Fixed keeps the same pitch on each spot. Auto uses four bells and follows the score. Tap any note to start there.',
+              '跟奏会等你弹对才继续。节奏模式先听一小节预备拍，再按拍敲出正确音高。固定排音时，每个击点的音高整首不变。四钟模式会跟谱自动换区。点谱面上的音可从那里开始。',
             ),
         tr(
-          'In the score, use the circular arrows to loop a phrase. The tempo button also controls the practice click.',
-          '谱面下的双箭头可循环乐段，点速度数字可开关示范节拍器。',
+          'Switch between Staff and Numbers under score tools. Duet adds plucked strings. In the score, use the circular arrows to loop a phrase. The tempo button also controls the practice click.',
+          '在乐谱工具中切换简谱与五线谱，合奏会加入拨弦伴奏。谱面下的双箭头可循环乐段，点速度数字可开关示范节拍器。',
         ),
       ]
         .map((s) => '<p>' + s + '</p>')
         .join(''),
     );
   }
+  let category = 'all',
+    favorites = new Set();
+  try {
+    favorites = new Set(JSON.parse(saved('stars') || '[]'));
+  } catch {}
   function library() {
+    const categories = [
+      ['all', tr('All', '全部')],
+      ['classical', tr('Classical', '古典')],
+      ['folk', tr('Folk & song', '民歌与歌谣')],
+      ['china', tr('Chinese', '中国')],
+      ['stars', tr('Favorites', '收藏')],
+    ];
+    if (custom || imported) categories.push(['mine', tr('My music', '我的')]);
     show(
-      tr('Music library', '曲库'),
-      '<div class="song-list">' +
-        allSongs()
-          .map((s, i) =>
-            btn(
-              'choose',
-              '<span class="order">' +
-                String(i + 1).padStart(2, '0') +
-                '</span><span><b>' +
-                trSong(s) +
-                '</b><em>' +
-                credit(s) +
-                '</em></span>' +
-                '<span class="length">' +
-                tr(s.bars.length + ' bars', s.bars.length + ' 小节') +
-                ' <i>' +
-                timeString((s.total * 60) / s.bpm) +
-                '</i></span>',
-              '',
-              s === selected && !free ? 'selected' : '',
-              'data-id="' + s.id + '"',
-            ),
-          )
-          .join('') +
-        '</div>' +
+      tr('Songbook', '曲库'),
+      '<div class="library-tools"><input type="search" id="find-song" autocomplete="off" placeholder="' +
+        tr('Find a piece or composer', '搜索曲名或作曲家') +
+        '" aria-label="' +
+        tr('Find music', '搜索曲目') +
+        '">' +
+        '<nav class="filters">' +
+        categories.map(([id, label]) => btn('filter', label, '', '', 'data-filter="' + id + '"')).join('') +
+        '</nav></div>' +
+        '<div class="catalog" aria-live="polite"></div>' +
         '<div class="dialog-foot">' +
+        btn('import', tr('Open MIDI', '导入 MIDI'), 'library') +
         btn('edit', tr('Write score', '写简谱'), 'pen') +
         btn('freestyle', tr('Free play', '自由演奏'), 'free') +
         '</div>',
       'library-dialog',
     );
+    $('#find-song').oninput = () => {
+      category = 'all';
+      results();
+    };
+    results();
+  }
+  function results() {
+    const norm = (s) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+    const query = norm($('#find-song').value);
+    for (const b of document.querySelectorAll('[data-filter]'))
+      b.setAttribute('aria-pressed', String(category === b.dataset.filter));
+    const list = allSongs().filter(
+      (s) =>
+        (category === 'all' || s.category === category || (category === 'stars' && favorites.has(s.id))) &&
+        norm([s.zh, s.en, s.creditZh, s.creditEn, s.id].join(' ')).includes(query),
+    );
+    $('.catalog').innerHTML =
+      list
+        .map((s, i) => {
+          const title = trSong(s),
+            like = favorites.has(s.id),
+            item = s === selected && !free;
+          const bars = s.bars.length,
+            duration = timeString((s.total * 60) / s.bpm),
+            bellCount = compact || !scene().wide ? 4 : (s.tuning?.length ?? 8) / 2;
+          const best = s.category === 'mine' ? null : saved('best-' + s.id);
+          const play = tr('Listen to ', '试听') + title;
+          const mark = like ? tr('Unfavorite ', '取消收藏') : tr('Favorite ', '收藏');
+          return (
+            '<div class="piece' +
+            (item ? ' selected' : '') +
+            '">' +
+            btn(
+              'choose',
+              '<b>' +
+                title +
+                '</b><span>' +
+                credit(s) +
+                '</span><small>' +
+                tr(bellCount + ' bells', bellCount + ' 钟') +
+                '　·　' +
+                tr(bars + ' bars', bars + ' 小节') +
+                '　·　' +
+                duration +
+                (best ? '　·　' + tr('Best ', '最佳 ') + best + '%' : '') +
+                '</small>',
+              '',
+              'pick',
+              'data-id="' + s.id + '"',
+            ) +
+            (s.category === 'mine'
+              ? ''
+              : btn(
+                  'star',
+                  '',
+                  'star',
+                  'fave',
+                  'data-key="' +
+                    s.id +
+                    '" aria-pressed="' +
+                    like +
+                    '" title="' +
+                    mark +
+                    title +
+                    '" aria-label="' +
+                    mark +
+                    title +
+                    '"',
+                )) +
+            btn(
+              'preview',
+              '',
+              'play',
+              'audition',
+              'data-key="' + s.id + '" aria-label="' + play + '" title="' + play + '"',
+            ) +
+            '</div>'
+          );
+        })
+        .join('') ||
+      '<p class="empty-list">' +
+        (category === 'stars'
+          ? tr('Tap a star to keep a piece here.', '点星标收藏曲子。')
+          : tr('No matches. Try another title.', '没有找到，试试其他曲名。')) +
+        '</p>';
+    $('.catalog').scrollTop = 0;
+  }
+  function importDialog() {
+    const prompt = tr('Choose a MIDI file', '选择 MIDI 文件');
+    show(
+      tr('Open MIDI', '导入 MIDI'),
+      '<p>' +
+        tr(
+          'Your file stays in this tab. Choose the melody track and play along with the rest.',
+          '文件只在当前标签页中读取。选择一条旋律音轨，其余声部会变成伴奏。',
+        ) +
+        '</p>' +
+        '<label class="file-pick">' +
+        prompt +
+        '<input type="file" id="midi-in" accept=".mid,.midi,audio/midi"></label>' +
+        '<div id="midi-summary"></div><p id="invalid" role="alert"></p><p>' +
+        tr(
+          'SMF 0 or 1, up to 2 MB. The first tempo stays fixed. Notes snap to sixteenths and move by octaves into C3–C7. The top note of each chord leads.',
+          '支持 2 MB 内的 0 型、1 型 MIDI。采用首个速度，量化至十六分音符，超出 C3–C7 的音会移八度。和弦取最高音作为主旋律。',
+        ) +
+        '</p><div class="dialog-foot">' +
+        btn('library', tr('Songbook', '曲库')) +
+        btn('open-file', tr('Play', '演奏'), 'play', 'accent', 'disabled') +
+        '</div>',
+      'importer',
+    );
+    const file = $('#midi-in');
+    file.onchange = async () => {
+      const input = file.files[0];
+      if (!input) return;
+      $('[data-music=open-file]').disabled = true;
+      $('#midi-summary').innerHTML = '';
+      $('#invalid').textContent = '';
+      if (input.size > 2 * 1024 * 1024) {
+        $('#invalid').textContent = tr('Choose a file under 2 MB.', '文件不能超过 2 MB。');
+        return;
+      }
+      try {
+        const bytes = new Uint8Array(await input.arrayBuffer());
+        if (!file.isConnected) return;
+        const name = input.name.replace(/\.midi?$/i, '').slice(0, 70);
+        inspectFile(bytes, name);
+      } catch {
+        if (file.isConnected) $('#invalid').textContent = tr('Cannot read this file.', '无法读取文件。');
+      }
+    };
+    if (imported) inspectFile(importedBytes, importedTitle, imported.selected);
+  }
+  let pending;
+  function inspectFile(bytes, title, index) {
+    const target = $('#midi-summary');
+    const apply = $('[data-music=open-file]');
+    try {
+      const parsed = readMidi(bytes, title, index);
+      parsed.song = prepare(parsed.song);
+      pending = { bytes, title, parsed };
+      const s = parsed.song;
+      target.innerHTML =
+        '<h3>' +
+        esc(title) +
+        '</h3><label>' +
+        tr('Melody track ', '主旋律音轨 ') +
+        '<select id="midi-track">' +
+        parsed.tracks
+          .map(
+            (t) =>
+              '<option value="' +
+              t.index +
+              '" ' +
+              (t.index === parsed.selected ? 'selected' : '') +
+              '>' +
+              (t.index + 1) +
+              '　' +
+              esc(t.name || tr('Track', '音轨')) +
+              '</option>',
+          )
+          .join('') +
+        '</select></label><p>' +
+        s.attacks.length +
+        tr(' notes · ', ' 音 · ') +
+        s.bars.length +
+        tr(' bars · ', ' 小节 · ') +
+        s.bpm +
+        ' BPM</p>';
+      $('#midi-track').onchange = (e) => inspectFile(bytes, title, +e.target.value);
+      apply.disabled = false;
+      $('#invalid').textContent = '';
+    } catch (e) {
+      apply.disabled = true;
+      $('#invalid').textContent = e[lang()] || tr('Invalid MIDI file.', '无法解析该 MIDI。');
+    }
   }
   function book() {
     show(
@@ -559,7 +865,7 @@ export function makeConcert({
               '</h3><div class="book-line">' +
               selected.bars
                 .slice(part.bar - 1, until)
-                .map((bar, j) => scoreBar(selected, part.bar - 1 + j))
+                .map((bar, j) => scoreBar(selected, part.bar - 1 + j, useStaff()))
                 .join('') +
               '</div>'
             );
@@ -706,7 +1012,12 @@ export function makeConcert({
   }
   function download() {
     const bpm = free ? 96 : t.bpm;
-    const data = toMidi(free ? events : toPerformance(selected, bpm), bpm, free ? undefined : selected);
+    const data = toMidi(
+      free ? events : toPerformance(selected, bpm),
+      bpm,
+      free ? undefined : selected,
+      !free && t.ensemble ? selected.accompaniment : [],
+    );
     const a = document.createElement('a');
     a.download = (free ? 'yiming-take' : selected.id) + '.mid';
     a.href = URL.createObjectURL(new Blob([data], { type: 'audio/midi' }));
@@ -717,6 +1028,8 @@ export function makeConcert({
     show(
       tr('Score tools', '乐谱工具'),
       '<div class="menu">' +
+        options() +
+        btn('import', tr('Open MIDI', '导入 MIDI'), 'library') +
         btn('edit', tr('Write a score', '输入简谱'), 'pen') +
         btn('midi', tr('Export MIDI', '导出 MIDI'), 'download') +
         btn('freestyle', tr('Free play & record', '自由演奏与录制'), 'record') +
@@ -747,15 +1060,70 @@ export function makeConcert({
   function changeBase(delta) {
     if (!free || playing) return;
     instrument(Math.min(96, Math.max(48, base + delta + (delta > 0 ? 1 : 0))));
-    $('#section-name').textContent = 'C' + (base / 12 - 1) + ' – C' + base / 12;
   }
   function action(b) {
+    const result = $('#recital');
+    if (b.dataset.music !== 'notation' && b.dataset.music !== 'rack') result?.remove();
     switch (b.dataset.music) {
+      case 'dismiss':
+        break;
+      case 'again':
+        jump(t.range.from);
+        if (result?.dataset.mode === 'rhythm') go('rhythm');
+        break;
       case 'help':
         help();
         break;
       case 'library':
         library();
+        break;
+      case 'filter':
+        category = b.dataset.filter;
+        $('#find-song').value = '';
+        results();
+        break;
+      case 'star': {
+        const id = b.dataset.key;
+        favorites.has(id) ? favorites.delete(id) : favorites.add(id);
+        save('stars', JSON.stringify([...favorites]));
+        const top = $('.catalog').scrollTop;
+        results();
+        $('.catalog').scrollTop = top;
+        break;
+      }
+      case 'preview':
+        closePanel();
+        enter(b.dataset.key);
+        go('demo');
+        break;
+      case 'import':
+        importDialog();
+        break;
+      case 'open-file':
+        imported = pending.parsed;
+        importedBytes = pending.bytes;
+        importedTitle = pending.title;
+        closePanel();
+        enter('imported');
+        break;
+      case 'notation':
+        notation = useStaff() ? 'numbers' : 'staff';
+        save('notation', notation);
+        if ($('dialog').open) closePanel();
+        mount();
+        break;
+      case 'rack':
+        compact = !compact;
+        save('compact', compact ? 'yes' : 'no');
+        if ($('dialog').open) closePanel();
+        clearLights();
+        mount();
+        break;
+      case 'ensemble':
+        t.ensemble = !t.ensemble;
+        save('ensemble', t.ensemble ? 'on' : 'off');
+        if ($('dialog').open) closePanel();
+        $('.score-options').innerHTML = options();
         break;
       case 'choose':
         closePanel();
@@ -801,7 +1169,8 @@ export function makeConcert({
       case 'note': {
         const n = selected.events[+b.dataset.index];
         jump(n.index);
-        if (n.midi !== null) sound.pitch(n.midi, 0.8, 0, (n.beats * 60) / t.bpm, n.slot);
+        if (n.midi !== null)
+          sound.pitch(n.midi, 0.8, 0, (n.beats * 60) / t.bpm, n.slot, locationOf(n.midi).pan);
         break;
       }
       case 'demo':
@@ -889,7 +1258,7 @@ export function makeConcert({
         const offset = tonic(currentKey) - 60 + diatonic[wanted - 1];
         perform(base + (offset === 12 && wanted === 8 ? 12 : offset % 12));
       }
-    } else if (white >= 0) perform(base + diatonic[white], white);
+    } else if (white >= 0) perform(base + diatonic[white]);
     else if (other >= 0) perform(base + black[other]);
     else if (key === '[' || key === 'arrowleft') free ? changeBase(-12) : action($('[data-music=prev]'));
     else if (key === ']' || key === 'arrowright') free ? changeBase(12) : action($('[data-music=nextbar]'));
@@ -899,7 +1268,11 @@ export function makeConcert({
     e.preventDefault();
   }
   window.addEventListener('resize', () => {
-    if (root.hidden || free) return;
+    if (root.hidden) return;
+    if (free) {
+      instrument();
+      return;
+    }
     $('#paper').innerHTML = '';
     update();
   });
@@ -915,13 +1288,16 @@ export function makeConcert({
   }
   return {
     enter,
+    library,
     leave,
     pause,
     help,
     mount,
     closing,
     keydown,
-    hit: (i) => perform(mapping[i], i),
+    hit: (i) => {
+      if (mapping[i] != null) perform(mapping[i]);
+    },
     has: (id) => songs.some((s) => s.id === id),
   };
 }

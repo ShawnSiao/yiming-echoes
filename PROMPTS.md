@@ -19,3 +19,7 @@ Selected production prompt excerpts, in the original Chinese
 The concert update adds complete monophonic scores, four octaves, chromatic keys, guided practice, timing challenges and MIDI export. The user directed this change with the following prompt excerpt.
 
 “把音符，音阶之类的显示在上面，要求能真正演奏古代或者现代曲目。”
+
+The international songbook update pairs a fixed bell layout with each arrangement. It adds staff notation, string parts and local MIDI import. The player asked for familiar music that visitors could perform.
+
+“尤其是国外名曲，我们是参加国外活动，要让他们能演奏国外知名曲目。”

@@ -1,11 +1,16 @@
 import { Sound, levels } from './audio.js';
 import { makeConcert } from './concert.js';
 import { bellLabels } from './sheet.js';
+import { grandScale } from './voicing.js';
+import { keyboardFor } from './music.js';
 import { Round, decode } from './score.js';
 import { stage } from './stage.js';
 import { still } from './still.js';
 
 const path = {
+  strings: 'M4 19L13 3m-4 16L18 3m-4 16L22 5M2 13h14M6 8h13',
+  staff: 'M2 6h20M2 10h20M2 14h20M2 18h20M16 4v11c0 4-7 4-7 1s5-4 7-2',
+  rack: 'M2 5h20M5 5v3m7-3v3m7-3v3M3 9h4l1 8H2ZM10 9h4l1 8H9ZM17 9h4l1 8h-6Z',
   library: 'M3 4h4v16H3zM10 4h3v16h-3zM16 5l3-1 3 15-3 1Z',
   score: 'M3 5q4-2 9 1 5-3 9-1v15q-4-2-9 0-5-2-9 0ZM12 6v14M6 10h3m6 0h3M6 14h3m6 0h3',
   pen: 'm4 16-1 5 5-1L21 7l-4-4zM14 6l4 4',
@@ -79,7 +84,8 @@ let state = 'home',
   helpTimer;
 let inPanel = false,
   continueSong;
-const pads = Array.from({ length: 8 }, (_, i) => {
+const homeScale = grandScale(60);
+const pads = Array.from({ length: 18 }, (_, i) => {
   const key = document.createElement('button');
   key.textContent = i + 1;
   key.className = [2, 3, 6, 7].includes(i) ? 'side' : '';
@@ -153,8 +159,11 @@ function updateHeader() {
     control('help', tr('How to play', '玩法'), 'help');
   $('#notes').ariaLabel = tr('Bells', '编钟');
   if (state === 'studio') return;
-  bellLabels(pads, [60, 62, 64, 65, 67, 69, 71, 72], 'C', state === 'home');
-  pads.forEach((p, i) => (p.ariaLabel = tr('Note ', '音符 ') + (i + 1) + ' · ' + pitch[i]));
+  const grand = state === 'home' && !challenge && performanceScene?.wide;
+  bellLabels(pads, grand ? homeScale : [60, 62, 64, 65, 67, 69, 71, 72], 'C', state === 'home', grand);
+  performanceScene?.rack?.(grand ? 8 : 4, grand);
+  if (!grand)
+    pads.slice(0, 8).forEach((p, i) => (p.ariaLabel = tr('Note ', '音符 ') + (i + 1) + ' · ' + pitch[i]));
 }
 function steps() {
   return (
@@ -210,7 +219,7 @@ function render() {
       : resume > 0
         ? tr('Continue', '继续挑战')
         : tr('Echo game', '听音挑战');
-    const full = button('concert', tr('Play scores', '整曲演奏'), 'score', 'action primary');
+    const full = button('concert', tr('Songbook', '世界曲库'), 'score', 'action primary');
     const memory = button('play', go, 'play', challenge ? 'action primary' : 'action');
     actions.innerHTML =
       (challenge ? memory : full + memory) + button('free', tr('Free play', '自由演奏'), 'free');
@@ -288,7 +297,10 @@ function glow(note, wrong = false, ms = 400, audible = true) {
     }
   }
   performanceScene.hit(note);
-  if (audible) sound.strike(note, wrong ? 0.55 : 0.93);
+  if (audible && state === 'home' && !challenge && performanceScene.wide) {
+    const midi = homeScale[note];
+    sound.pitch(midi, 0.93, 0, 0, keyboardFor(midi).slot, performanceScene.pan(note));
+  } else if (audible) sound.strike(note, wrong ? 0.55 : 0.93);
 }
 function openConcert(id) {
   cancel();
@@ -480,6 +492,7 @@ function action(id) {
       break;
     case 'concert':
       openConcert();
+      concert.library();
       break;
     case 'free':
       openConcert('free');
@@ -556,6 +569,8 @@ performanceScene = canvas.getContext('webgl2', {
 })
   ? stage(canvas, strike, position)
   : still(canvas, position);
+updateHeader();
 if (!challenge && (concert.has(params.get('song')) || params.get('song') === 'free'))
   openConcert(params.get('song'));
+else if (!challenge && params.get('book') === '1') action('concert');
 $('#loading').classList.add('done');

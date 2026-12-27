@@ -7,6 +7,7 @@ export class Transport {
     Object.assign(this, { sound, update, pulse, finished });
     this.mode = 'idle';
     this.metro = false;
+    this.ensemble = true;
   }
   load(score) {
     this.stop();
@@ -74,9 +75,16 @@ export class Transport {
       ? this.pausedBeat
       : start - (mode === 'rhythm' && loopAt === undefined ? meter : 0);
     this.zero = loopAt ?? performance.now() + (resume ? 0 : 70);
-    let queue = frame.index;
+    let queue = !resume && start < frame.beat ? this.range.from : frame.index;
     if (resume) while (queue < until && events[queue].beat <= this.anchor) queue++;
     let next = queue;
+    const bed = this.score.accompaniment ?? [];
+    let stringIndex = 0;
+    while (
+      stringIndex < bed.length &&
+      (resume ? bed[stringIndex].beat <= this.anchor : bed[stringIndex].beat < start)
+    )
+      stringIndex++;
     let clickAt = resume ? Math.floor(this.anchor) + 1 : Math.ceil(this.anchor - 1e-6),
       visualBeat = -Infinity;
     const seconds = 60 / this.bpm;
@@ -103,9 +111,20 @@ export class Transport {
               Math.max(0, (event.beat - this.beat) * seconds),
               event.beats * seconds,
               event.slot,
+              this.pan?.(event.midi),
             );
         }
       } else this.judge.expire(now);
+      while (stringIndex < bed.length && bed[stringIndex].beat < end && bed[stringIndex].beat <= ahead) {
+        const a = bed[stringIndex++];
+        if (this.ensemble && a.beat > now - 0.12 / seconds)
+          this.sound.accompany(
+            a.midi,
+            a.velocity,
+            Math.max(0, (a.beat - this.beat) * seconds),
+            Math.min(a.beats, end - a.beat) * seconds,
+          );
+      }
       while (clickAt < end && clickAt <= ahead) {
         if ((this.metro || mode === 'rhythm') && clickAt >= now - 0.08 / seconds)
           this.sound.click(clickAt % meter === 0, Math.max(0, (clickAt - this.beat) * seconds));
@@ -162,6 +181,11 @@ export class Transport {
     if (this.current.midi !== midi) {
       this.wrongs++;
       return false;
+    }
+    if (this.ensemble && this.score.accentMap) {
+      // Free-time playing never triggers an attack after the player's note.
+      for (const a of this.score.accentMap.get(this.current.beat) ?? [])
+        this.sound.accompany(a.midi, a.velocity, 0, (a.beats * 60) / this.bpm);
     }
     const next = this.score.attacks[this.current.order + 1];
     if (!next || next.index >= this.range.until) this.complete();

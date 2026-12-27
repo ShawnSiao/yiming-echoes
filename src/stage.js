@@ -121,7 +121,29 @@ export function stage(canvas, onStrike, positionNote) {
   const mobileRack = makeRack([-1.24, 1.24], 2.58);
   const small = [mobileRack, mobileRack.clone()];
   scene.add(frame, ...small);
-  const bells = pairs.map((pair, i) => {
+  const tiers = new Map();
+  let count = 4,
+    fixed = false,
+    columns = 4,
+    marker = 0;
+  function beamsFor(n, rows) {
+    // Reuse meshes and materials on both tiers. Only the suspension points vary.
+    if (!tiers.has(n)) {
+      const points = Array.from({ length: n }, (_, i) => (i - (n - 1) / 2) * 2.27);
+      const beam = makeRack(points, n * 1.135 + 0.81);
+      tiers.set(n, { points, rows: [beam] });
+      scene.add(beam);
+    }
+    const set = tiers.get(n);
+    while (set.rows.length < rows) {
+      const clone = set.rows[0].clone();
+      scene.add(clone);
+      set.rows.push(clone);
+    }
+    return set;
+  }
+  const bells = Array.from({ length: 9 }, (_, i) => {
+    const pair = pairs[i];
     const object = makeBell(i);
     object.children.forEach((part) => (part.material = part.material.clone()));
     const targets = object.userData.targets.map((p) => new T.Vector3(...p));
@@ -170,15 +192,59 @@ export function stage(canvas, onStrike, positionNote) {
     const sky = landscape.children[0];
     landscape.getObjectByName('钟楼').position.x = -1.98;
     sky.position.x = (Math.min(4.55, ratio * 3.02) - 4.55) * 8;
-    frame.visible = !portrait;
+    const expanded = count > 4;
+    const top = isConcert ? areaTop : h * 0.202;
+    const below = isConcert ? bottom : h * 0.774;
+    columns = expanded
+      ? w / (below - top) > 1.92
+        ? count
+        : count === 9
+          ? 3
+          : count / 2
+      : portrait
+        ? 2
+        : 4;
+    const rows = count / columns;
+    const zone = (below - top) / rows;
+    const unit = Math.min(w / (2.27 * columns + 3.18), zone / 4.55);
+    const factor = (unit * 8.2) / h;
+    // Give short three-tier stages extra space between the hanging points.
+    const spread = Math.min(1.42, w / (unit * (2.27 * columns + 3.18)));
+    marker = expanded ? Math.min(48, Math.max(22, unit * 0.66), unit * spread * 0.94 - 2) : 0;
+    const notes = document.querySelector('#notes');
+    notes.dataset.bells = count;
+    notes.style.setProperty('--badge', marker + 'px');
+    for (const tier of tiers.values()) for (const beam of tier.rows) beam.visible = false;
+    const tier = expanded ? beamsFor(columns, rows) : null;
+    if (expanded) {
+      for (let r = 0; r < rows; r++) {
+        const beam = tier.rows[r];
+        beam.visible = true;
+        beam.scale.set(factor * spread, factor, factor);
+        beam.position.y = world(top + zone * (r + 0.5)) + factor * 1.49;
+      }
+    }
+    frame.visible = !portrait && !expanded;
     frame.scale.setScalar(scale);
     frame.position.y = isConcert ? beamHeight(0) : 3.17 + scale * 1.87;
     small.forEach((beam, i) => {
-      beam.visible = portrait;
+      beam.visible = portrait && !expanded;
       beam.position.y = isConcert ? beamHeight(i) : i ? 3.05 : 5.66;
       beam.scale.setScalar(scale);
     });
-    bells.forEach(({ object }, i) => {
+    bells.forEach((bell, i) => {
+      const { object } = bell;
+      object.visible = i < count;
+      if (!object.visible) return;
+      bell.pair = fixed ? [2 * i, 2 * i + 1] : pairs[i];
+      if (expanded) {
+        const col = i % columns,
+          row = Math.floor(i / columns);
+        const taper = 1.015 - (0.21 * i) / (count - 1);
+        object.scale.setScalar(factor * taper);
+        object.position.set(tier.points[col] * factor * spread, tier.rows[row].position.y, 0);
+        return;
+      }
       const s = portrait ? (i % 2 ? 0.92 : 1) : scales[i];
       object.scale.setScalar(scale * s);
       object.position.set(
@@ -193,6 +259,7 @@ export function stage(canvas, onStrike, positionNote) {
     pointer.set((event.clientX / w) * 2 - 1, 1 - (event.clientY / h) * 2);
     ray.setFromCamera(pointer, camera);
     for (const b of bells) {
+      if (!b.object.visible) continue;
       const contact = ray.intersectObject(b.object, true)[0];
       if (!contact) continue;
       const { x, y } = b.object.worldToLocal(contact.point);
@@ -226,6 +293,7 @@ export function stage(canvas, onStrike, positionNote) {
     dusk.update(gentle, reduce ? 1 : dt);
     embers(gentle, reduce ? 0 : Math.max(0, 1 - (time - burst) * 0.44));
     bells.forEach(({ object, targets, pair, hit, force, side }, i) => {
+      if (!object.visible) return;
       const a = Math.max(0, time - hit);
       const swing = Math.sin(8.5 * a) * Math.exp(-a * 2.8) * force;
       object.rotation.x = reduce ? 0 : swing * 0.085;
@@ -238,10 +306,16 @@ export function stage(canvas, onStrike, positionNote) {
         part.material.emissive.setHex(0xff8b27);
         part.material.emissiveIntensity = 0.64 * force * Math.exp(-5.5 * a);
       }
-      targets.forEach((target, side) => {
-        v.copy(target).applyMatrix4(object.matrixWorld).project(camera);
-        positionNote(pair[side], (v.x + 1) * w * 0.5, (1 - v.y) * h * 0.5);
-      });
+      // Project first. The bells taper, but the two finger targets keep a readable gap.
+      v.copy(targets[0]).applyMatrix4(object.matrixWorld).project(camera);
+      const face = (v.x + 1) * w * 0.5,
+        y = (1 - v.y) * h * 0.5;
+      v.copy(targets[1]).applyMatrix4(object.matrixWorld).project(camera);
+      const rim = (v.x + 1) * w * 0.5;
+      const span = marker ? Math.max(marker + 5, rim - face) : rim - face;
+      const left = marker ? face + 0.16 * (rim - face) - span / 2 : face;
+      positionNote(pair[0], left, y);
+      positionNote(pair[1], left + span, (1 - v.y) * h * 0.5);
     });
     lake.render(renderer, camera, gentle, ms - refresh >= 50 || !refresh);
     if (ms - refresh >= 50 || !refresh) refresh = ms;
@@ -251,10 +325,22 @@ export function stage(canvas, onStrike, positionNote) {
   window.addEventListener('resize', resize);
   animate(performance.now());
   return {
+    wide: true,
+    rack(size, locked = false) {
+      if (count === size && fixed === !!locked) return;
+      count = size;
+      fixed = !!locked;
+      resize();
+    },
+    pan(note) {
+      const bell = Math.floor(note / 2) % columns;
+      return ((bell + 0.5) / columns - 0.5) * 1.28;
+    },
     chapter: dusk.chapter,
     reframe: resize,
     hit(note) {
-      const b = bells.find((b) => b.pair.includes(note));
+      const b = bells.find((b) => b.object.visible && b.pair.includes(note));
+      if (!b) return;
       b.hit = performance.now() / 1000;
       b.side = +(b.pair[1] === note);
       b.force = 1;

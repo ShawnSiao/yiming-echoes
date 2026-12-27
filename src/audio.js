@@ -34,11 +34,11 @@ function mode(samples, hz, amplitude, decay, attack) {
 }
 
 // A short, band-limited knock from the wood, ahead of the bronze bloom.
-function mallet(samples, note) {
+function mallet(samples, note, amplitude = 0.18) {
   let seed = 3019 + note,
     low = 0,
     high = 0,
-    envelope = 0.18;
+    envelope = amplitude;
   for (let i = 0; i < rate * 0.032; i++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     const noise = seed / 2147483648 - 1;
@@ -51,7 +51,7 @@ function mallet(samples, note) {
 
 // Each register has its own resonance. Thin the sub-octave below C4 and
 // soften the upper partials above C5, preserving the original eight tones.
-function renderBell(context, note, pan, midi) {
+function renderBell(context, note, pan, midi, position) {
   const column = bell[note];
   const side = note === 2 || note === 3 || note >= 6;
   const hz = 440 * 2 ** ((midi - 69) / 12);
@@ -74,7 +74,7 @@ function renderBell(context, note, pan, midi) {
   const buffer = context.createBuffer(2, dry.length, rate);
   const left = buffer.getChannelData(0);
   const right = buffer.getChannelData(1);
-  const balance = pan[column] + (side ? 0.032 : 0);
+  const balance = position === undefined ? pan[column] + (side ? 0.032 : 0) : 0;
   const l = Math.sqrt(1 - balance) * 0.201;
   const r = Math.sqrt(1 + balance) * 0.201;
   let filtered = 0;
@@ -99,6 +99,46 @@ function renderBell(context, note, pan, midi) {
       dr = (rate * msR) / 1000;
     for (let i = dl; i < dry.length; i++) left[i] += gain * dry[i - dl];
     for (let i = dr; i < dry.length; i++) right[i] += gain * dry[i - dr];
+  }
+  if (position !== undefined) {
+    // Pan the whole resonating instrument, including its reflections.
+    const l = Math.sqrt(1 - position) / 2;
+    const r = Math.sqrt(1 + position) / 2;
+    for (let i = 0; i < dry.length; i++) {
+      const mono = left[i] + right[i];
+      left[i] = mono * l;
+      right[i] = mono * r;
+    }
+  }
+  return buffer;
+}
+
+// A finger-plucked string and a short wooden soundboard response. Plucking
+// one fifth along the string suppresses every fifth harmonic. The higher
+// modes lose energy first, leaving a much rounder tail than the bells.
+function renderString(context, midi) {
+  const hz = 440 * 2 ** ((midi - 69) / 12);
+  const register = (midi - 48) / 48;
+  const decay = 2.22 - register;
+  const buffer = context.createBuffer(2, Math.ceil(rate * (decay + 0.14)), rate);
+  const left = buffer.getChannelData(0);
+  const right = buffer.getChannelData(1);
+  mallet(left, midi, 0.028);
+  mode(left, 192, 0.024, 0.126, 0.004);
+  mode(left, 356, 0.013, 0.072, 0.002);
+  mode(left, hz + 1.15, 0.024, decay * 0.79, 0.025);
+  for (const n of [1, 2, 3, 4, 6, 7]) {
+    const gain = ((0.31 - 0.08 * register) * Math.sin((n * Math.PI) / 5)) / (n * n);
+    const partial = hz * n * (1 + (n * n - 1) * 0.000055);
+    mode(left, partial, gain, decay / n ** 0.88, 0.0035 / Math.sqrt(n));
+  }
+  // Keep bass just left of center, with the answering strings to the right.
+  const balance = Math.min(0.26, (midi - 56) * 0.026);
+  const l = Math.sqrt(1 - balance),
+    r = Math.sqrt(1 + balance);
+  for (let i = left.length - 1; i >= 0; i--) {
+    right[i] = left[i] * r + (i >= 928 ? left[i - 928] * 0.078 : 0);
+    left[i] = left[i] * l + (i >= 1312 ? left[i - 1312] * 0.063 : 0);
   }
   return buffer;
 }
@@ -148,6 +188,7 @@ export class Sound {
     this.pan = landscapePan;
     this.voices = new Set();
     this.buffers = new Map();
+    this.strings = new Map();
     this.clicks = [];
     this.generation = 0;
   }
@@ -190,7 +231,7 @@ export class Sound {
 
   // Nearby semitones share a waveform, keeping the rate shift within three
   // semitones so the hammer attack and reflections retain their time scale.
-  pitch(midi, velocity = 0.88, delay = 0, beatsSeconds = 0, slot) {
+  pitch(midi, velocity = 0.88, delay = 0, beatsSeconds = 0, slot, pan) {
     if (!Number.isInteger(midi) || midi < 48 || midi > 96) return;
     if (!Number.isFinite(velocity) || velocity <= 0 || !Number.isFinite(delay)) return;
     slot ??= midi >= 72 && midi % 12 === 0 ? 7 : nearestSlot[midi % 12];
@@ -199,8 +240,29 @@ export class Sound {
     const root = Math.max(48, Math.min(96, base + 6 * Math.round((midi - base) / 6)));
     const speed = 2 ** ((midi - root) / 12);
     this.schedule((start) => {
-      const buffer = this.tone(slot, root);
+      const position = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : undefined;
+      const buffer = this.tone(slot, root, position);
       this.startVoice(buffer, start + Math.max(0, delay), Math.min(1, velocity), speed, beatsSeconds);
+    });
+  }
+
+  accompany(midi, velocity = 0.36, delaySeconds = 0, durationSeconds = 0) {
+    if (!Number.isInteger(midi) || midi < 48 || midi > 96) return;
+    if (!Number.isFinite(velocity) || velocity <= 0 || !Number.isFinite(delaySeconds)) return;
+    this.schedule((start) => {
+      // Nine possible samples across the whole instrument, separate from the
+      // bell cache so an arpeggio cannot evict the melody's attack samples.
+      const root = Math.round(midi / 6) * 6;
+      if (!this.strings.has(root)) this.strings.set(root, renderString(this.context, root));
+      const speed = 2 ** ((midi - root) / 12);
+      this.startVoice(
+        this.strings.get(root),
+        start + Math.max(0, delaySeconds),
+        Math.min(0.68, velocity),
+        speed,
+        durationSeconds,
+        0.16,
+      );
     });
   }
 
@@ -221,13 +283,14 @@ export class Sound {
     });
   }
 
-  tone(slot, root = 60 + semitones[slot]) {
-    const key = root * 8 + slot;
+  tone(slot, root = 60 + semitones[slot], position) {
+    const index = root * 8 + slot;
+    const key = position === undefined ? index : index + ':' + position;
     let buffer = this.buffers.get(key);
     if (buffer) this.buffers.delete(key);
     else {
       if (this.buffers.size >= 12) this.buffers.delete(this.buffers.keys().next().value);
-      buffer = renderBell(this.context, slot, this.pan, root);
+      buffer = renderBell(this.context, slot, this.pan, root, position);
     }
     this.buffers.set(key, buffer);
     return buffer;
@@ -244,7 +307,7 @@ export class Sound {
     emit(this.context.currentTime);
   }
 
-  startVoice(buffer, start, velocity, speed = 1, beatsSeconds = 0) {
+  startVoice(buffer, start, velocity, speed = 1, beatsSeconds = 0, release) {
     while (this.voices.size >= 24) this.release(this.voices.values().next().value);
     const source = this.context.createBufferSource();
     const gain = this.context.createGain();
@@ -264,7 +327,7 @@ export class Sound {
     if (Number.isFinite(beatsSeconds) && beatsSeconds > 0 && beatsSeconds < buffer.duration / speed) {
       // The damper touches at note-off. Let the room and bronze decay together.
       const contact = start + beatsSeconds;
-      const end = contact + 0.32 + 0.38 * Math.min(1, beatsSeconds);
+      const end = contact + (release ?? 0.32 + 0.38 * Math.min(1, beatsSeconds));
       gain.gain.setValueAtTime(velocity, contact);
       gain.gain.linearRampToValueAtTime(0, end);
       source.stop(end);

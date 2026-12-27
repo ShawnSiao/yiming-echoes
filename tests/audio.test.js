@@ -174,6 +174,80 @@ test('concert pitches retain game timbres while explicit slots relocate the same
   }
 });
 
+test('an explicit rack position pans both the bell and its reflected tail', async () => {
+  globalThis.AudioContext = Device;
+  const sound = new Sound();
+  await sound.unlock();
+  const { sources } = sound.context;
+  sound.strike(0);
+  for (const pan of [-2, -0.57, 0, 0.35, 2]) {
+    sound.pitch(60, 0.9, 0, 0, 0, pan);
+    const buffer = sources.at(-1).buffer;
+    const left = energy(buffer.getChannelData(0));
+    const right = energy(buffer.getChannelData(1));
+    const measured = (right - left) / (left + right);
+    assert.ok(Math.abs(measured - Math.max(-1, Math.min(1, pan))) < 1e-6);
+  }
+  sound.strike(0);
+  assert.equal(sources.at(-1).buffer, sources[0].buffer);
+});
+
+test('the plucked strings stay in tune across four octaves with a short, smooth tail', async () => {
+  globalThis.AudioContext = Device;
+  const sound = new Sound();
+  await sound.unlock();
+  for (let midi = 48; midi <= 96; midi++) {
+    sound.accompany(midi, 0.42);
+    const { buffer, playbackRate } = sound.context.sources.at(-1);
+    const left = buffer.getChannelData(0),
+      right = buffer.getChannelData(1);
+    const mono = left.map((x, i) => (x + right[i]) / 2);
+    const hz = (440 * 2 ** ((midi - 69) / 12)) / playbackRate.value;
+    const strength = (ratio) => amplitude(mono, buffer.sampleRate, hz * ratio);
+    assert.ok(strength(1) > 0.03, 'string fundamental at ' + midi);
+    assert.ok(strength(2) > strength(2.76) * 4);
+    assert.ok(mono.every((x) => Math.abs(x) < 0.4));
+    assert.ok(energy(mono.slice(-1000)) < 0.001);
+  }
+  assert.equal(sound.strings.size, 9);
+  assert.equal(sound.buffers.size, 0);
+  assert.equal(sound.voices.size, 24);
+});
+
+test('the bass supports the bell without burying it or overloading either channel', async () => {
+  globalThis.AudioContext = Device;
+  const sound = new Sound();
+  await sound.unlock();
+  sound.pitch(74, 0.82, 0.125, 1);
+  sound.accompany(48, 0.46, 0.125, 0.5);
+  const [bell, bass] = sound.context.sources;
+  assert.equal(bell.startAt, bass.startAt);
+  assert.ok(bass.stopAt > 1.625 && bass.stopAt < 1.85);
+  for (const channel of [0, 1]) {
+    const first = (voice) =>
+      voice.buffer
+        .getChannelData(channel)
+        .slice(0, 8000)
+        .map((x) => x * voice.level.value);
+    const ring = first(bell),
+      pluck = first(bass);
+    const ratio = Math.sqrt(energy(pluck) / energy(ring));
+    assert.ok(ratio > 0.2 && ratio < 0.8);
+    assert.ok(ring.every((x, i) => Math.abs(x + pluck[i]) < 0.65));
+  }
+  sound.accompany(60, 4, 0.5);
+  const loud = sound.context.sources.at(-1);
+  assert.ok(loud.level.value < 0.7);
+  sound.hush();
+  assert.ok(sound.context.sources.every((source) => source.stopAt < source.startAt));
+  sound.accompany(47);
+  sound.accompany(97);
+  sound.accompany(60, 0);
+  sound.mute(true);
+  sound.accompany(60);
+  assert.equal(sound.context.sources.length, 3);
+});
+
 test('lookahead uses the device clock, damps at note-off, and cancels the metronome', async () => {
   globalThis.AudioContext = Device;
   const sound = new Sound();

@@ -1,3 +1,4 @@
+import { engraving } from './staff.js';
 import { degree, pitchName } from './notation.js';
 
 export const escapeText = (text) =>
@@ -33,15 +34,18 @@ export function figure(midi, key = 'C', beats = 1) {
   );
 }
 
-export function scoreBar(score, number) {
+export function scoreBar(score, number, staff = false) {
+  const ink = staff ? engraving(score.bars[number], score.key) : null;
   return (
-    '<div class="measure" data-measure="' +
+    '<div class="measure' +
+    (staff ? ' staff' : '') +
+    '" data-measure="' +
     number +
     '"><span class="bar-num">' +
     (number + 1) +
     '</span>' +
     score.bars[number]
-      .map((n) => {
+      .map((n, i) => {
         const label = pitchName(n.midi, score.key);
         const dashes = '–'.repeat(Math.max(0, Math.floor(n.beats) - 1));
         return (
@@ -54,12 +58,14 @@ export function scoreBar(score, number) {
           ' · ♩ × ' +
           n.beats +
           '" style="flex-grow:' +
-          Math.max(0.65, n.beats) +
+          Math.max(0.72, Math.min(n.beats, 1.6)) +
           '">' +
-          '<span class="tone">' +
-          figure(n.midi, score.key, n.beats) +
-          (dashes ? '<span class="hold">' + dashes + '</span>' : '') +
-          '</span>' +
+          (staff
+            ? ink[i]
+            : '<span class="tone">' +
+              figure(n.midi, score.key, n.beats) +
+              (dashes ? '<span class="hold">' + dashes + '</span>' : '') +
+              '</span>') +
           '<span class="written-pitch">' +
           (n.lu ? n.lu + ' ' : '') +
           label +
@@ -71,8 +77,14 @@ export function scoreBar(score, number) {
   );
 }
 
-export function bellLabels(pads, pitches, key = 'C', labels = true) {
+export function bellLabels(pads, pitches, key = 'C', labels = true, fixed = false) {
   for (const [i, p] of pads.entries()) {
+    p.hidden = i >= pitches.length;
+    if (p.hidden) {
+      p.removeAttribute('data-pitch');
+      continue;
+    }
+    p.classList.toggle('side', fixed ? !!(i % 2) : [2, 3, 6, 7].includes(i));
     const midi = pitches[i],
       text = pitchName(midi, key);
     p.dataset.pitch = midi;
@@ -82,35 +94,39 @@ export function bellLabels(pads, pitches, key = 'C', labels = true) {
   }
 }
 
-export function drawKeys(base, key) {
-  const whites = [0, 2, 4, 5, 7, 9, 11, 12],
-    blacks = [1, 3, 6, 8, 10];
-  function piano(semitone, i, dark) {
-    const midi = base + semitone,
-      name = pitchName(midi, key);
-    const left = whites.findIndex((x) => x > semitone) * 12.5 + '%';
-    return (
+export function drawKeys(start, key, octaves = 1, focus = start) {
+  const white = [0, 2, 4, 5, 7, 9, 11],
+    black = [1, 3, 6, 8, 10];
+  const whites = [],
+    blacks = [],
+    total = 7 * octaves + 1;
+  for (let i = 0; i <= 12 * octaves; i++) {
+    const midi = start + i,
+      n = pitchName(midi, key),
+      dark = black.includes(i % 12),
+      step = midi - focus;
+    const shortcut = dark ? 'WETYU'[black.indexOf(step)] : 'ASDFJKL;'[[...white, 12].indexOf(step)];
+    const left = ((100 * whites.length) / total).toFixed(4);
+    const position = dark ? 'style="left:' + left + '%;width:' + Math.min(9.4, 72 / total) + '%"' : '';
+    (dark ? blacks : whites).push(
       '<button aria-label="' +
-      name +
-      '" data-piano="' +
-      midi +
-      '" class="' +
-      (dark ? 'ebony' : 'ivory') +
-      '"' +
-      (dark ? ' style="left:' + left + '"' : '') +
-      '><b>' +
-      name +
-      '</b><kbd>' +
-      (dark ? 'WETYU' : 'ASDFJKL;')[i] +
-      '</kbd></button>'
+        n +
+        '" data-piano="' +
+        midi +
+        '" class="' +
+        (dark ? 'ebony' : 'ivory') +
+        '" ' +
+        position +
+        '><b>' +
+        n +
+        '</b>' +
+        (shortcut ? '<kbd>' + shortcut + '</kbd>' : '') +
+        '</button>',
     );
   }
-  return (
-    whites.map((n, i) => piano(n, i, false)).join('') + blacks.map((n, i) => piano(n, i, true)).join('')
-  );
+  return whites.join('') + blacks.join('');
 }
-
-export function drawPage(score, target, width) {
+export function drawPage(score, target, width, staff = false) {
   const cost = (bar) =>
     Math.max(4, bar.length) * (bar[0].lu ? 59 : width < 520 ? 29 : 36) + (width < 520 ? 18 : 28);
   const page = [];
@@ -125,5 +141,5 @@ export function drawPage(score, target, width) {
     page.push(i);
     used += add;
   }
-  return page.map((i) => scoreBar(score, i)).join('');
+  return page.map((i) => scoreBar(score, i, staff)).join('');
 }

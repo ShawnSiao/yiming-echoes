@@ -6,26 +6,27 @@
     <title>Echoes of Bronze · 一鸣千年 | 3D bell game &amp; music studio</title>
     <meta
       name="description"
-      content="Play a 3D set of Chinese bronze bells. Read complete melodies, follow the score or test your ear in six memory challenges."
+      content="Play Für Elise and 16 more arrangements on 3D Chinese bronze bells. Read the staff, import a MIDI file or test your ear in six memory challenges."
     />
     <meta name="theme-color" content="#0b222b" />
     <meta property="og:title" content="Echoes of Bronze · 一鸣千年" />
     <meta
       property="og:description"
-      content="From a Ming ritual score to modern melodies. Play the bells or test your memory."
+      content="Play Für Elise on eight Chinese bronze bells. Follow the score or challenge your timing across 17 arrangements."
     />
     <meta property="og:image" content="https://shawnsiao.github.io/yiming-echoes/echoes.jpg" />
     <link rel="icon" href="./seal.svg" type="image/svg+xml" />
     <link rel="preload" as="font" href="./cormorant.woff2" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="./style.css" />
     <link rel="stylesheet" href="./concert.css" />
-    <script defer src="./game.js?v=concert"></script>
+    <link rel="stylesheet" href="./world.css" />
+    <script defer src="./game.js?v=world"></script>
   </head>
   <body>
     <main id="game" data-state="home">
       <canvas id="stage" aria-hidden="true"></canvas>
       <div id="veil"></div>
-      <div id="notes" role="group" aria-label="Bells"></div>
+      <div id="notes" data-bells="4" role="group" aria-label="Bells"></div>
       <header>
         <div id="left"></div>
         <div id="right"></div>

@@ -21,8 +21,10 @@ export function tonic(key = 'C') {
   return 60 + index;
 }
 
-// MIDI has no spelling. Prefer ♯1, ♭3, ♯4, ♭6 and ♭7 between major degrees.
-const inflection = [0, 1, 0, -1, 0, 0, 1, 0, -1, 0, -1, 0];
+// Prefer sharp leading tones in the natural and sharp keys (D♯ → E and
+// G♯ → A in Für Elise). Flat keys retain the flat spellings.
+const inflection = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, -1, 0];
+const flats = [0, -1, 0, -1, 0, 0, -1, 0, -1, 0, -1, 0];
 const accidental = (delta) => (delta > 0 ? '♯' : delta < 0 ? '♭' : '');
 
 export function degree(midi, key = 'C') {
@@ -32,7 +34,7 @@ export function degree(midi, key = 'C') {
   const offset = midi - tonic(key);
   const octave = Math.floor(offset / 12);
   const step = offset - octave * 12;
-  const delta = inflection[step];
+  const delta = (key === 'F' || keyName(key).includes('b') ? flats : inflection)[step];
   return { number: major.indexOf(step - delta) + 1, accidental: accidental(delta), octave };
 }
 
